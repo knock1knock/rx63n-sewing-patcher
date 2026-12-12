@@ -41,7 +41,7 @@ See [docs/USER_MANUAL.md](docs/USER_MANUAL.md) for the full step-by-step operato
 
 > [!IMPORTANT]
 > **This repository contains NO manufacturer firmware, no dumps and no decompiled code.**
-> You must supply your own `OP314057A.lof` (e.g. from the manufacturer's official update page); the tools patch it
+> You must supply your own `OP314057A.lof` (download it from the manufacturer's official page: <https://manual.pfaff.com/creative-one-five>); the tools patch it
 > locally. Never commit firmware files (`.gitignore` blocks them).
 
 > [!CAUTION]
@@ -49,8 +49,10 @@ See [docs/USER_MANUAL.md](docs/USER_MANUAL.md) for the full step-by-step operato
 
 ## Compatibility / Disclaimer
 
-- **Tested on a real machine** (RX63N-based sewing/embroidery hardware, variant **A** old cutting mechanism, firmware `OP314057A`) as well as in the full RX63N emulator test suite.
-  This is an unofficial project, not affiliated with or endorsed by any manufacturer.
+- **Tested on a real PFAFF creative 1.5** (hardware variant **A**, old cutting mechanism, firmware `OP314057A`) as well as in the full RX63N emulator test suite.
+  The official firmware can be downloaded from the manufacturer's page: <https://manual.pfaff.com/creative-one-five>
+  This is an unofficial project, not affiliated with or endorsed by the manufacturer; product and brand names belong
+  to their owners and are mentioned only to state compatibility.
 - **Flashing modified firmware can brick your machine and voids your warranty. Use at your own risk, no warranty, no liability.**
 - Check the laws that apply to you (reverse engineering / interoperability) before using or redistributing anything.
 
