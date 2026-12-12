@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>RX63N Sewing Machine — Interactive Front-Panel Emulator</title>
+<style>
+  :root {
+    --bg: #11151d; --panel: #19202d; --border: #2a3548; --text: #edf2f9; --muted: #93a3ba;
+    --ok: #22c55e; --bad: #ef4444;
+    --brand-red-hi: #c81d38; --brand-red: #9f1428; --brand-red-dk: #730c1c;
+    --brand-white: #eef1f5; --brand-white-dk: #d6dde6;
+    --lcd-bg: #d7eef6; --lcd-fg: #10263b;
+  }
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; user-select: none; }
+  body { margin: 0; padding: 18px 20px 36px; background: var(--bg); color: var(--text); }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+
+  /* Header */
+  .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px; }
+  h1 { margin: 0; font-size: 19px; letter-spacing: 0.3px; }
+  .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .badge { display: inline-flex; align-items: center; gap: 8px; padding: 6px 13px; border-radius: 999px; font-weight: 700; font-size: 12px; }
+  .badge.ok { background: rgba(34,197,94,0.15); color: var(--ok); border: 1px solid rgba(34,197,94,0.45); }
+  .badge.bad { background: rgba(239,68,68,0.15); color: var(--bad); border: 1px solid rgba(239,68,68,0.45); }
+
+  /* ==================== MACHINE SHELL ==================== */
+  .machine {
+    border-radius: 16px; overflow: hidden; box-shadow: 0 20px 55px rgba(0,0,0,0.65);
+    border: 2px solid #2b3444; background: var(--brand-white);
+  }
+
+  /* Upper Red Console */
+  .red-console {
+    background: linear-gradient(180deg, #b71932 0%, #981327 55%, #840e20 100%);
+    padding: 18px 22px 16px;
+    display: grid;
+    grid-template-columns: 76px 396px 96px 190px;
+    gap: 16px;
+    align-items: start;
+    justify-content: center;
+    position: relative;
+    border-bottom: 3px solid #5c0915;
+  }
+  .console-brand {
+    position: absolute; right: 20px; bottom: 10px;
+    color: rgba(255,255,255,0.42); font-size: 13px; font-weight: 600; letter-spacing: 0.8px;
+  }
+
+  /* Shared Button Base */
+  .pbtn {
+    border: 1px solid rgba(255,255,255,0.22);
+    background: linear-gradient(180deg, #b91c34 0%, #860e20 100%);
+    color: #fff; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    flex-direction: column; padding: 0; position: relative;
+    box-shadow: 0 2px 5px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.22);
+    transition: transform 0.05s, filter 0.08s;
+  }
+  .pbtn:hover { filter: brightness(1.16); border-color: rgba(255,255,255,0.55); }
+  .pbtn:active, .pbtn.active {
+    transform: translateY(1px) scale(0.96);
+    background: linear-gradient(180deg, #facc15 0%, #eab308 100%);
+    color: #1a1105; border-color: #fef08a;
+  }
+  .pbtn .ktag {
+    position: absolute; bottom: -13px; font-size: 9px; color: rgba(255,255,255,0.55);
+    font-family: ui-monospace, monospace; pointer-events: none; white-space: nowrap;
+  }
+
+  /* Left vertical 3 buttons (Needle Up/Down, Tie-Off, Thread Snips) */
+  .left-col { display: flex; flex-direction: column; align-items: center; gap: 18px; padding-top: 10px; }
+  .round-sm { width: 42px; height: 42px; border-radius: 50%; font-size: 16px; }
+  .btn-lbl { font-size: 9px; color: rgba(255,255,255,0.75); text-align: center; margin-top: 3px; line-height: 1.1; }
+  .btn-wrap { display: flex; flex-direction: column; align-items: center; }
+
+  /* Center Column: LCD + 4-tab bar + alt/i + 5 round buttons */
+  .center-col { display: flex; flex-direction: column; gap: 11px; }
+  .lcd-frame {
+    background: #1b222c; padding: 7px; border-radius: 7px;
+    border: 2px solid #590a16; box-shadow: inset 0 2px 10px rgba(0,0,0,0.75);
+    display: flex; justify-content: center;
+  }
+  canvas#lcd {
+    width: 384px; height: 192px; image-rendering: pixelated;
+    background: var(--lcd-bg); border-radius: 3px; display: block;
+  }
+  .bar-row { display: flex; gap: 6px; align-items: center; }
+  .tab-bar {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; flex: 1;
+    background: rgba(0,0,0,0.28); padding: 2px; border-radius: 6px;
+  }
+  .tab-btn { height: 34px; border-radius: 4px; font-size: 11px; font-weight: 700; }
+  .rect-btn { width: 42px; height: 34px; border-radius: 5px; font-size: 12px; font-weight: 700; }
+
+  .round-row { display: flex; justify-content: space-between; padding: 2px 4px 0; }
+  .round-md { width: 38px; height: 38px; border-radius: 50%; font-size: 14px; }
+
+  /* Right of LCD: 3 rows of - / + pill pairs */
+  .pm-col { display: flex; flex-direction: column; gap: 16px; padding-top: 12px; align-items: center; }
+  .pm-group { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+  .pm-pair { display: flex; gap: 4px; }
+  .pm-btn { width: 40px; height: 32px; border-radius: 16px; font-size: 18px; font-weight: 700; line-height: 1; }
+  .pm-cap { font-size: 9px; color: rgba(255,255,255,0.72); text-transform: uppercase; letter-spacing: 0.4px; }
+
+  /* Far Right: Numeric Keypad (1-9, 0) + Circular 5-Way D-Pad */
+  .right-col { display: flex; flex-direction: column; align-items: center; gap: 14px; padding-top: 6px; }
+  .numpad { display: grid; grid-template-columns: repeat(3, 42px); gap: 8px 10px; justify-items: center; }
+  .num-btn { width: 38px; height: 34px; border-radius: 50%; font-size: 14px; font-weight: 700; }
+  .num-zero { grid-column: 2; }
+
+  /* Circular D-Pad */
+  .dpad {
+    position: relative; width: 124px; height: 124px; border-radius: 50%;
+    background: radial-gradient(circle, #7a0e1f 0%, #5c0916 100%);
+    border: 2px solid rgba(255,255,255,0.2); box-shadow: 0 3px 10px rgba(0,0,0,0.45);
+  }
+  .dpad .pbtn { position: absolute; }
+  .dp-up    { top: 5px;  left: 41px; width: 40px; height: 30px; border-radius: 14px 14px 6px 6px; font-size: 12px; }
+  .dp-down  { bottom: 5px; left: 41px; width: 40px; height: 30px; border-radius: 6px 6px 14px 14px; font-size: 12px; }
+  .dp-left  { left: 5px;  top: 41px; width: 30px; height: 40px; border-radius: 14px 6px 6px 14px; font-size: 12px; }
+  .dp-right { right: 5px; top: 41px; width: 30px; height: 40px; border-radius: 6px 14px 14px 6px; font-size: 12px; }
+  .dp-ok    { top: 38px; left: 38px; width: 46px; height: 46px; border-radius: 50%; font-size: 13px; font-weight: 800; z-index: 2; }
+
+  /* Lower White Machine Body (Start/Stop, Reverse + Speed Slider) */
+  .white-body {
+    background: linear-gradient(180deg, #f3f5f8 0%, #e1e6ed 100%);
+    padding: 14px 28px;
+    display: flex; justify-content: space-between; align-items: center;
+    color: #2b3648;
+  }
+  .head-controls { display: flex; align-items: center; gap: 22px; }
+  .brand-logo { font-weight: 800; font-size: 22px; letter-spacing: 3px; color: #aeb8c6; }
+  .silver-btn {
+    width: 48px; height: 48px; border-radius: 50%; cursor: pointer;
+    border: 2px solid #9aa5b5;
+    background: linear-gradient(180deg, #ffffff 0%, #cbd4e0 100%);
+    color: #1e293b; font-weight: 800; font-size: 15px;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.22), inset 0 1px 0 #fff;
+  }
+  .silver-btn:hover { filter: brightness(1.05); border-color: #3b82f6; }
+  .silver-btn:active, .silver-btn.active { background: #facc15; border-color: #ca8a04; transform: scale(0.95); }
+  .silver-lbl { font-size: 10px; font-weight: 700; color: #475569; margin-top: 4px; text-align: center; }
+
+  .pillar-controls { display: flex; align-items: center; gap: 24px; }
+  .speed-box { display: flex; align-items: center; gap: 10px; background: #dde3ec; padding: 8px 14px; border-radius: 10px; border: 1px solid #c3cddb; }
+  .speed-box label { font-size: 11px; font-weight: 700; color: #334155; }
+
+  /* Lower Dashboard Cards */
+  .dash { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .card h2 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .tbtn {
+    background: #253146; color: var(--text); border: 1px solid #394b69; border-radius: 7px;
+    padding: 6px 11px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .tbtn:hover { background: #324360; border-color: #38bdf8; }
+  .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; font-size: 12px; }
+  .chk { display: flex; align-items: center; gap: 6px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+  .stat { background: #121824; border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; }
+  .stat .k { font-size: 10px; text-transform: uppercase; color: var(--muted); }
+  .stat .v { font-size: 13px; font-family: ui-monospace, monospace; margin-top: 2px; }
+  .log {
+    background: #0d121a; border: 1px solid var(--border); border-radius: 8px; padding: 8px;
+    height: 130px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: 11px; color: #b7c6db;
+    white-space: pre-wrap;
+  }
+  .slider-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 12px; }
+  input[type=range] { flex: 1; }
+  details { margin-top: 14px; }
+  summary { cursor: pointer; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .raw-matrix { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin-top: 8px; }
+  .raw-btn { padding: 5px 2px; font-size: 10px; font-family: ui-monospace, monospace; }
+  @media (max-width: 900px) {
+    .red-console { grid-template-columns: 1fr; justify-items: center; }
+    .dash { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div>
+      <h1>RX63N Sewing Machine — Interactive RX63N Firmware Emulator</h1>
+      <div class="sub" id="fwMeta">Connecting to emulator...</div>
+    </div>
+    <div id="verdictBadge" class="badge ok">Checking...</div>
+  </div>
+
+  <!-- ==================== VIRTUAL FRONT PANEL ==================== -->
+  <div class="machine">
+    <div class="red-console">
+      <!-- 1. Left of LCD: Needle Up/Down (K34), Tie-Off (K33), Thread Snips (K35) -->
+      <div class="left-col">
+        <div class="btn-wrap">
+          <button class="pbtn round-sm" data-k="34" title="Needle Stop Up/Down (K34)">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="12" y1="3" x2="12" y2="15"/><polyline points="9,12 12,15 15,12"/><line x1="5" y1="19" x2="19" y2="19"/>
+            </svg>
+          </button>
+          <div class="btn-lbl">Needle<br>Up/Down</div>
+        </div>
+        <div class="btn-wrap">
+          <button class="pbtn round-sm" data-k="33" title="Immediate Tie-Off (K33)">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3"/><line x1="12" y1="3" x2="12" y2="9"/><line x1="12" y1="15" x2="12" y2="21"/>
+            </svg>
+          </button>
+          <div class="btn-lbl">Tie-Off</div>
+        </div>
+        <div class="btn-wrap">
+          <button class="pbtn round-sm" data-k="35" title="Thread Snips / Cutter (K35)">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/>
+              <line x1="8" y1="7.5" x2="20" y2="16"/><line x1="8" y1="16.5" x2="20" y2="8"/>
+            </svg>
+          </button>
+          <div class="btn-lbl">Thread<br>Snips</div>
+        </div>
+      </div>
+
+      <!-- 2. Center: 128x64 LCD + 4-Tab Mode Bar + alt./i + 5 Round Function Buttons -->
+      <div class="center-col">
+        <div class="lcd-frame">
+          <canvas id="lcd" width="128" height="64"></canvas>
+        </div>
+
+        <!-- Row 1 under LCD: Sewing (K22), Sequence (K21), Abc (K20), Settings (K19) + alt. (K18) + i (K17) -->
+        <div class="bar-row">
+          <div class="tab-bar">
+            <button class="pbtn tab-btn" data-k="22" title="Sewing Mode (K22)">Sew</button>
+            <button class="pbtn tab-btn" data-k="21" title="Stitch Sequence / Program (K21)">Seq</button>
+            <button class="pbtn tab-btn" data-k="20" title="Alphabet Abc (K20)">Abc</button>
+            <button class="pbtn tab-btn" data-k="19" title="Settings / Options (K19)">Set</button>
+          </div>
+          <button class="pbtn rect-btn" data-k="18" title="Alternate Function alt. (K18)">alt.</button>
+          <button class="pbtn rect-btn" data-k="17" title="Info / Presser Foot &amp; Tension (K17)">i</button>
+        </div>
+
+        <!-- Row 2 under LCD: Save ♥ (K24), Memory ♥→ (K23), Delete 🗑 (K25), Mirror Side ⇄ (K26), Mirror End ⇅ (K27) -->
+        <div class="round-row">
+          <div class="btn-wrap">
+            <button class="pbtn round-md" data-k="24" title="Save to Personal Memory ♥ (K24)">♥</button>
+            <div class="btn-lbl">Save</div>
+          </div>
+          <div class="btn-wrap">
+            <button class="pbtn round-md" data-k="23" title="Open Memory / Sequence (K23)">♥→</button>
+            <div class="btn-lbl">Memory</div>
+          </div>
+          <div class="btn-wrap">
+            <button class="pbtn round-md" data-k="25" title="Delete / Clear (K25)">🗑</button>
+            <div class="btn-lbl">Delete</div>
+          </div>
+          <div class="btn-wrap">
+            <button class="pbtn round-md" data-k="26" title="Mirror Side-to-Side (K26)">⇄</button>
+            <div class="btn-lbl">Mirror L/R</div>
+          </div>
+          <div class="btn-wrap">
+            <button class="pbtn round-md" data-k="27" title="Mirror End-to-End (K27)">⇅</button>
+            <div class="btn-lbl">Mirror U/D</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. Right of LCD: 3 rows of - / + pairs -->
+      <div class="pm-col">
+        <div class="pm-group">
+          <div class="pm-pair">
+            <button class="pbtn pm-btn" data-k="12" title="Top Parameter Minus (K12)">−</button>
+            <button class="pbtn pm-btn" data-k="11" title="Top Parameter Plus (K11)">+</button>
+          </div>
+          <div class="pm-cap">Elong / Top</div>
+        </div>
+        <div class="pm-group">
+          <div class="pm-pair">
+            <button class="pbtn pm-btn" data-k="13" title="Stitch Width / Needle Pos Minus (K13)">−</button>
+            <button class="pbtn pm-btn" data-k="14" title="Stitch Width / Needle Pos Plus (K14)">+</button>
+          </div>
+          <div class="pm-cap">Width / Pos</div>
+        </div>
+        <div class="pm-group">
+          <div class="pm-pair">
+            <button class="pbtn pm-btn" data-k="16" title="Stitch Length Minus (K16)">−</button>
+            <button class="pbtn pm-btn" data-k="15" title="Stitch Length Plus (K15)">+</button>
+          </div>
+          <div class="pm-cap">Length</div>
+        </div>
+      </div>
+
+      <!-- 4. Far Right: Numeric Keypad (1..9, 0) + Circular 5-Way D-Pad -->
+      <div class="right-col">
+        <div class="numpad">
+          <button class="pbtn num-btn" data-k="1"  title="Digit 1 (K1)">1</button>
+          <button class="pbtn num-btn" data-k="2"  title="Digit 2 (K2)">2</button>
+          <button class="pbtn num-btn" data-k="3"  title="Digit 3 (K3)">3</button>
+          <button class="pbtn num-btn" data-k="4"  title="Digit 4 (K4)">4</button>
+          <button class="pbtn num-btn" data-k="5"  title="Digit 5 (K5)">5</button>
+          <button class="pbtn num-btn" data-k="6"  title="Digit 6 (K6)">6</button>
+          <button class="pbtn num-btn" data-k="7"  title="Digit 7 (K7)">7</button>
+          <button class="pbtn num-btn" data-k="8"  title="Digit 8 (K8)">8</button>
+          <button class="pbtn num-btn" data-k="9"  title="Digit 9 (K9)">9</button>
+          <button class="pbtn num-btn num-zero" data-k="10" title="Digit 0 (K10)">0</button>
+        </div>
+
+        <div class="dpad">
+          <button class="pbtn dp-up"    data-k="29" title="Up / Next Stitch (K29)">▲</button>
+          <button class="pbtn dp-down"  data-k="31" title="Down / Prev Stitch (K31)">▼</button>
+          <button class="pbtn dp-left"  data-k="28" title="Left / Decrease (K28)">◀</button>
+          <button class="pbtn dp-right" data-k="30" title="Right / Increase (K30)">▶</button>
+          <button class="pbtn dp-ok"    data-k="32" title="OK / Confirm (K32)">OK</button>
+        </div>
+      </div>
+
+      <div class="console-brand">Model A</div>
+    </div>
+
+    <!-- Lower White Head & Pillar: Start/Stop (K42), Reverse (K41), Speed Slider -->
+    <div class="white-body">
+      <div class="head-controls">
+        <div class="brand-logo">RX63N</div>
+        <div class="btn-wrap">
+          <button class="silver-btn" data-k="42" title="Start / Stop (K42)">▶■</button>
+          <div class="silver-lbl">Start / Stop</div>
+        </div>
+        <div class="btn-wrap">
+          <button class="silver-btn" data-k="41" title="Reverse (K41)">↩</button>
+          <div class="silver-lbl">Reverse</div>
+        </div>
+      </div>
+
+      <div class="pillar-controls">
+        <div class="speed-box">
+          <label for="speedSlider">Speed Slider:</label>
+          <input type="range" id="speedSlider" min="0" max="1023" value="512" style="width:130px;" oninput="setSpeed(this.value)">
+          <span id="speedVal" style="font-family:monospace;font-size:12px;width:42px;">50%</span>
+        </div>
+        <div class="brand-logo" style="font-size:16px;">RX63N</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== CONTROLS, SAFETY CHECKS & TELEMETRY ==================== -->
+  <div class="dash">
+    <div class="card">
+      <h2>Machine Controls &amp; Physical Sensors</h2>
+      <div class="toolbar">
+        <button class="tbtn" onclick="resetEmu(0, 0)">Boot Sewing Mode</button>
+        <button class="tbtn" onclick="resetEmu(0, 1)" style="border-color:#38bdf8;">Boot Embroidery Mode</button>
+        <button class="tbtn" onclick="togglePause()" id="pauseBtn">Pause CPU</button>
+        <button class="tbtn" onclick="downloadPng()">Save LCD PNG</button>
+        <label style="font-size:12px;color:var(--muted);margin-left:auto;display:flex;align-items:center;gap:5px;">
+          <input type="checkbox" id="audioOn" checked> Piezo Beep
+        </label>
+      </div>
+      <div class="slider-row">
+        <span>Foot Pedal:</span>
+        <input type="range" id="pedal" min="0" max="1023" value="1023" oninput="setPedal(this.value)">
+        <span id="pedalVal" style="width:80px;font-family:monospace;">1023 (UP)</span>
+      </div>
+      <div class="toolbar" style="margin-top:10px;">
+        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;">
+          <input type="checkbox" id="swWinder" onchange="setSensor('winder', this.checked)"> Bobbin Winder Engaged
+        </label>
+        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;margin-left:14px;">
+          <input type="checkbox" id="swLifter" onchange="setSensor('lifter', this.checked)"> Presser Foot Up
+        </label>
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin-top:10px;line-height:1.45;">
+        Keyboard: <b>Arrows</b> = D-Pad, <b>Enter</b> = OK, <b>0–9</b> = Keypad, <b>S</b> = Settings, <b>I</b> = Info, <b>- / +</b> = Width<br>
+        Embroidery Mode: click <b>Boot Embroidery Mode</b>, press <b>OK</b> on the homing prompt, then type <b>1–15</b> for built-in <code>.VP3</code> designs or <b>200–202</b> / <b>300–302</b> for embroidery fonts.
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Pre-Flash Safety Checks</h2>
+      <div class="checks" id="checks"></div>
+      <div id="errBox" style="color:var(--bad);font-size:12px;margin-top:8px;font-family:monospace;"></div>
+    </div>
+
+    <div class="card">
+      <h2>Live CPU &amp; Hardware Telemetry</h2>
+      <div class="stats">
+        <div class="stat"><div class="k">Program Counter</div><div class="v" id="stPc">-</div></div>
+        <div class="stat"><div class="k">Stack Pointer</div><div class="v" id="stSp">-</div></div>
+        <div class="stat"><div class="k">Min SP Seen</div><div class="v" id="stMinSp">-</div></div>
+        <div class="stat"><div class="k">Operating Mode</div><div class="v" id="stMode">-</div></div>
+        <div class="stat"><div class="k">LCD Flushes</div><div class="v" id="stLcd">-</div></div>
+        <div class="stat"><div class="k">CPU Speed</div><div class="v" id="stSpeed">-</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Emulator Event Log</h2>
+      <div class="log" id="logBox"></div>
+    </div>
+  </div>
+
+  <!-- Optional Raw Matrix for Reverse Engineering / Undocumented Keys -->
+  <details class="card">
+    <summary>Advanced: Raw Keypad Matrix (K1–K48) for Firmware Reverse Engineering</summary>
+    <div id="rawMatrix" class="raw-matrix"></div>
+  </details>
+</div>
+
+<script>
+const canvas = document.getElementById('lcd');
+const ctx = canvas.getContext('2d');
+const imgData = ctx.createImageData(128, 64);
+let lastBeepCount = 0;
+let audioCtx = null;
+
+function playBeep() {
+  if (!document.getElementById('audioOn').checked) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'square';
+    osc.frequency.value = 2400;
+    gain.gain.value = 0.04;
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + 0.06);
+  } catch (e) {}
+}
+
+function renderLcd(b64) {
+  const bin = atob(b64);
+  const d = imgData.data;
+  for (let y = 0; y < 64; y++) {
+    const page = y >> 3, bit = y & 7;
+    for (let x = 0; x < 128; x++) {
+      const on = ((bin.charCodeAt((page << 7) + x) >> bit) & 1) !== 0;
+      const idx = ((y << 7) + x) << 2;
+      if (on) { d[idx]=16; d[idx+1]=38; d[idx+2]=59; d[idx+3]=255; }
+      else    { d[idx]=215; d[idx+1]=238; d[idx+2]=246; d[idx+3]=255; }
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+function sendKeyCode(k, down) {
+  const col = Math.floor((k - 1) / 8) + 1;
+  const bit = (k - 1) % 8;
+  fetch('/api/key', { method: 'POST', body: `col=${col}&bit=${bit}&down=${down ? 1 : 0}` });
+}
+
+// Minimum hold duration (160ms) so even quick clicks always pass the 7-tick firmware debouncer!
+const activeTimers = new Map();
+function bindButton(el, k) {
+  let downAt = 0;
+  const onDown = (e) => {
+    e.preventDefault();
+    if (activeTimers.has(k)) { clearTimeout(activeTimers.get(k)); activeTimers.delete(k); }
+    downAt = Date.now();
+    el.classList.add('active');
+    sendKeyCode(k, true);
+  };
+  const onUp = () => {
+    if (!el.classList.contains('active')) return;
+    const elapsed = Date.now() - downAt;
+    const delay = Math.max(0, 170 - elapsed);
+    const tid = setTimeout(() => {
+      el.classList.remove('active');
+      sendKeyCode(k, false);
+      activeTimers.delete(k);
+    }, delay);
+    activeTimers.set(k, tid);
+  };
+  el.addEventListener('mousedown', onDown);
+  el.addEventListener('touchstart', onDown);
+  el.addEventListener('mouseup', onUp);
+  el.addEventListener('mouseleave', onUp);
+  el.addEventListener('touchend', onUp);
+}
+
+// Bind all front-panel buttons with data-k
+document.querySelectorAll('[data-k]').forEach(el => bindButton(el, parseInt(el.dataset.k, 10)));
+
+// Populate optional raw K1..K48 matrix
+const rm = document.getElementById('rawMatrix');
+for (let k = 1; k <= 48; k++) {
+  const b = document.createElement('button');
+  b.className = 'tbtn raw-btn';
+  b.textContent = `K${k}`;
+  bindButton(b, k);
+  rm.appendChild(b);
+}
+
+// Keyboard shortcuts
+const keyMap = {
+  '1':1, '2':2, '3':3, '4':4, '5':5, '6':6, '7':7, '8':8, '9':9, '0':10,
+  'ArrowUp':29, 'ArrowDown':31, 'ArrowLeft':28, 'ArrowRight':30, 'Enter':32,
+  '-':13, '=':14, '+':14, '[':16, ']':15, 'i':17, 'I':17, 's':19, 'S':19
+};
+const heldKeys = new Set();
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') return;
+  const k = keyMap[e.key];
+  if (k && !heldKeys.has(e.key)) {
+    e.preventDefault();
+    heldKeys.add(e.key);
+    const el = document.querySelector(`[data-k="${k}"]`);
+    if (el) el.classList.add('active');
+    sendKeyCode(k, true);
+  }
+});
+window.addEventListener('keyup', (e) => {
+  const k = keyMap[e.key];
+  if (k && heldKeys.has(e.key)) {
+    heldKeys.delete(e.key);
+    setTimeout(() => {
+      const el = document.querySelector(`[data-k="${k}"]`);
+      if (el) el.classList.remove('active');
+      sendKeyCode(k, false);
+    }, 120);
+  }
+});
+
+function setPedal(val) {
+  document.getElementById('pedalVal').textContent = `${val} (${val < 230 ? 'PRESSED' : 'UP'})`;
+  fetch('/api/pedal', { method: 'POST', body: `adc=${val}` });
+}
+function setSpeed(val) {
+  document.getElementById('speedVal').textContent = `${Math.round(val * 100 / 1023)}%`;
+  fetch('/api/speed', { method: 'POST', body: `adc=${val}` });
+}
+function setSensor(name, on) {
+  fetch('/api/sensor', { method: 'POST', body: `name=${name}&on=${on ? 1 : 0}` });
+}
+function resetEmu(factory, emb) {
+  document.getElementById('swLifter').checked = !!emb;
+  fetch('/api/reset', { method: 'POST', body: `factory=${factory}&emb=${emb}` });
+}
+function togglePause() {
+  fetch('/api/pause', { method: 'POST', body: '' });
+}
+function downloadPng() {
+  const a = document.createElement('a');
+  a.download = 'lcd.png';
+  a.href = canvas.toDataURL('image/png');
+  a.click();
+}
+
+const modeNames = { 1: '1 (Sewing)', 2: '2 (Sequence)', 3: '3 (Alphabet)', 4: '4 (Settings)' };
+const checkLabels = [
+  ['checksumsOk', 'S-Record Checksums'],
+  ['bootloaderProtected', 'Bootloader Protected (<0xFFFDC000)'],
+  ['resetVectorOk', 'Reset Vector == 0xFFE00000'],
+  ['mdeAndIdOk', 'MDE (LE) & ID Code Unlocked'],
+  ['reachedInitsct', 'RAM Init (_INITSCT) OK'],
+  ['reachedMain', 'Reached main()'],
+  ['reachedMainLoop', 'Superloop Running'],
+  ['noExceptions', '0 CPU Exceptions / Halts'],
+  ['stackOk', 'Stack Bounds Safe'],
+  ['lcdActive', 'LCD Rendering Active'],
+];
+
+async function poll() {
+  try {
+    const r = await fetch('/api/state');
+    const s = await r.json();
+    renderLcd(s.lcdBase64);
+    document.getElementById('fwMeta').textContent = `${s.file}  |  Header: ${s.header}  |  Version: ${s.version}`;
+    const vb = document.getElementById('verdictBadge');
+    vb.className = 'badge ' + (s.safe ? 'ok' : 'bad');
+    vb.textContent = s.safe ? 'PASS — SAFE TO FLASH' : 'CHECK FAILED / BOOTING';
+    document.getElementById('pauseBtn').textContent = s.paused ? 'Resume CPU' : 'Pause CPU';
+    document.getElementById('stPc').textContent = s.pc;
+    document.getElementById('stSp').textContent = s.sp;
+    document.getElementById('stMinSp').textContent = s.minSp;
+    const hoopNames = { 0: 'None', 1: '80x80', 2: '120x120', 3: '150x150', 4: '240x150', 5: '260x200' };
+    const hoopLbl = hoopNames[s.hoopIdx] || `#${s.hoopIdx}`;
+    const modeText = s.embActive ? `Embroidery (Hoop ${hoopLbl}, Scr 0x${s.embScreen.toString(16)})` : (modeNames[s.opMode] || `${s.opMode}`);
+    document.getElementById('stMode').textContent = modeText;
+    document.getElementById('stLcd').textContent = `${s.lcdFlushes} (Loop ${s.mainLoops})`;
+    document.getElementById('stSpeed').textContent = `${(s.instPerSec / 1000).toFixed(0)}k inst/s`;
+
+    if (s.buzzerCount > lastBeepCount) {
+      lastBeepCount = s.buzzerCount;
+      playBeep();
+    }
+
+    document.getElementById('checks').innerHTML = checkLabels.map(([k, label]) => {
+      const ok = !!s.checks[k];
+      return `<div class="chk"><span class="dot ${ok ? 'ok' : 'bad'}"></span>${label}</div>`;
+    }).join('');
+    document.getElementById('errBox').textContent = s.runtimeError || '';
+    const lb = document.getElementById('logBox');
+    lb.textContent = s.log.join('\n');
+    lb.scrollTop = lb.scrollHeight;
+  } catch (e) {}
+  setTimeout(poll, 100);
+}
+poll();
+</script>
+</body>
+</html>
