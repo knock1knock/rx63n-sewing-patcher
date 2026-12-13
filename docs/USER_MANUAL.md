@@ -13,7 +13,7 @@ This manual explains how to operate all custom features added to firmware **`OP3
 |---|---|---|
 | **`Set`** | `K19` (`0x13`) | Opens **Embroidery Settings** (`scr=0x01`) even during homing lockout; cancels/exits or **Undoes** Micro-Nudge offsets (`SET=Undo`); aborts Corner-Pause (`SET=Exit`) or exits Diagnostic Overlay (`SET=Exit`). |
 | **`alt.`** | `K18` (`0x12`) | **In `Set` (Embroidery):** launches **Re-Home & Resume**. |
-| **`♥→` (Memory)** | `K23` (`0x17`) | **In `Set` (Embroidery):** launches **Discrete Corner-Pause** (`TL -> TR -> BR -> BL -> Center -> Return`). |
+| **`♥→` (Memory)** | `K23` (`0x17`) | **In `Set` (Embroidery):** launches **Discrete Corner-Pause** (`TL -> TR -> BR -> BL -> Center -> Return`). **In `Set` (Sewing, no embroidery unit needed):** opens **USB Custom Sewing Patterns** (`SEWMOD.BIN`). |
 | **`i` (Info)** | `K17` (`0x11`) | **In `Set` (Embroidery OR Sewing, no embroidery unit needed):** launches the **3-Page Diagnostic LCD Overlay**. |
 | **`−` / `+` (Width)** | `K13` / `K14` | **On `RE-HOME COMPLETE!`:** adjusts **Auto-Rewind** count (`0..10` stitches, default `08`). |
 | **Arrows `◀ ▲ ▼ ▶`** | `K28`–`K31` | **In Micro-Nudge:** jogs design placement in `0.1 mm` steps (`X L/R`, `Y U/D`, up to `±5.0 mm` / hoop bounds). **In Diagnostic:** steps pages. |
@@ -26,7 +26,7 @@ This manual explains how to operate all custom features added to firmware **`OP3
 
 ---
 
-## 1. Option A Shaped Smooth-Jump (Automatic — Always Active)
+## 1. Smooth Jump Ramps (Automatic — Always Active)
 
 Long embroidery jumps (`> 4.5 mm`) and continuous long stitches use a power-law shaped X/Y acceleration curve (`p = 1.25`) instead of stock firmware's abrupt `950 -> 4077 Hz` ramp. Both initial launch (`T0 -> T1`) and the stock ISR's asymmetric braking step (`T2 -> T0`) stay strictly softer than stock while main-motor speed tiers (`0xFFE49A2F..3A`) are calibrated to preserve needle-up clearance.
 
@@ -116,7 +116,7 @@ Inspect live hardware sensors, motor PWM/encoder telemetry, and the **exact firm
 - **To exit:** press **`Set` (`K19`)** (returns cleanly to the Settings screen without toggling out of Settings mode).
 
 ![Sewing Settings Mode 4 (No Embroidery Unit Needed)](images/11_sew_settings.png)
-*Sewing Settings (`Set`): press **`i`** here to inspect sewing stall/thread/cutter diagnostics without attaching the embroidery unit.*
+*Sewing Settings (`Set`): press **`i`** for live sewing diagnostics or **`♥→`** to load custom sewing stitches from USB (`0:/SEWMOD.BIN`) without attaching the embroidery unit.*
 
 - Page 1 Live Sensors: ![Diagnostic Page 1 — Live Sensors](images/08_diag_page1_live.png)
 - Page 2 Protected Critical Fault: ![Diagnostic Page 2 — Protected Critical Fault](images/09_diag_page2_crit.png)
@@ -166,13 +166,92 @@ Page 1 automatically refreshes the LCD whenever any monitored GPIO port, ADC val
 
 ---
 
-## 7. Build Variants & USB Flashing
+## 7. Designing & Loading Custom Sewing Stitches (`tools/sew_pattern_designer/` + `Set` → `♥→`)
+
+> [!WARNING]
+> **New in `v0.2.0` (Untested on Real Hardware):** The USB Custom Sewing Pattern Loader and Pattern Designer passed all automated RX63N emulator checks, **but have not yet been tested on a physical machine**. Test carefully on scrap fabric first, or build with `--no-usb-sew-patterns` to stick to the hardware-tested `v0.1.0` feature set.
+
+Design your own decorative, satin, or utility stitches on the exact stepper grid of the machine and load them cleanly into RAM via USB without touching internal Flash ROM or DataFlash EEPROM.
+
+### Step 1: Design Stitches in the Local Web App
+Open **`tools/sew_pattern_designer/index.html`** directly in any browser (works offline via `file://`), or serve it locally:
+
+```bash
+python3 -m http.server 8000 --directory tools/sew_pattern_designer
+# Open http://127.0.0.1:8000/
+```
+
+![Interactive USB Sewing Pattern Designer UI](images/13_stitch_designer.png)
+
+- **Pattern Bank (left top):** Store **`1–16` patterns** per `SEWMOD.BIN` bank (`+ New`, `Duplicate`, restore `Samples`, `Delete`). The top-right bar tracks the **`6,032 B`** high-SRAM budget live.
+- **Pattern Settings (left bottom):**
+  - Set a custom **Name** (`11` ASCII chars shown on the LCD), **Start Bight** (`-28..+28` steps), and **Anchor Mode** (`Center`, `Left`, `Right`).
+  - Configure default and adjustable width (**`W_min / W_def / W_max`**, `0..28`, where `28 = 7.0 mm`), length (**`L_min / L_def / L_max`**, `0..50`, where `50 = 5.0 mm`), and **Thread Tension Preset**.
+  - Toggle **Single-Motif Auto-Stop** if the pattern should stitch one motif and stop cleanly instead of repeating.
+- **Bight × Feed Editor Canvas (center):**
+  - **Click** the grid to append a needle drop snapped to hardware microsteps (`0.125 mm` width × `0.1 mm` feed); **drag** nodes to reposition them; **double-click** a node to select and fine-tune exact `dB` / `dF` values in the right-hand table.
+  - Use **`Undo` / `Redo`**, **`Mirror L/R`**, **`Mirror Fwd/Rev`**, **`Scale 80% W`**, and **`Auto-Close Repeat`** (connects the end of a repeating stitch cleanly back to `Start Bight`).
+  - Switch the **Plate / Needle** selector (`Standard 7.0 mm`, `Twin Needle 1.6–6.0 mm`, or `Straight-Stitch Plate`) to preview throat-plate clearance boundaries live.
+- **Safety Analysis, Preview & Export (right & top):**
+  - Watch **Hardware Safety & Slew Analysis** for throat-plate clearance, reverse-walk drift warnings, dense stacking alerts, and automatic jump-slew speed caps.
+  - Inspect **Tiled Fabric Strip Preview** to verify how repeats line up along a seam, then click **Export `SEWMOD.BIN`** (or **Import `SEWMOD.BIN`** to edit an existing USB bank).
+- **Optional CLI Cross-Check:**
+  ```bash
+  python3 tools/verify_sewmod.py SEWMOD.BIN
+  ```
+
+### Step 2: Load & Sew on the Machine (`Set` → `♥→`)
+
+![USB Custom Sewing Patterns Selector on Machine LCD](images/12_usb_sew_patterns.png)
+
+1. Copy `SEWMOD.BIN` to the root folder of a FAT32 USB stick (`0:/SEWMOD.BIN`) and plug it into the machine.
+2. Make sure you flashed a build with USB sewing patterns enabled (e.g. `2965.lof` or `2600.lof`, not `NoCodeHooks`).
+3. In **Sewing Mode**, ensure the **motor is stopped** and **Needle is UP**, then press **`Set` (`K19`) → `♥→` (`K23`)**.
+4. Browse patterns with **`▲` / `▼` (`−` / `+`)** (press **`alt.`** to reload after swapping USB sticks, or **`Set`** to cancel safely).
+5. Press **`OK`** to activate your chosen pattern onto stitch **`#150`**, then sew normally — front-panel Width, Length, Mirror, and Tension adjustments all work dynamically.
+6. **Safety & Volatility Notes:**
+   - Nothing is written to internal Flash ROM or DataFlash EEPROM; turning power off reverts stitch `#150` back to stock `#150` until `SEWMOD.BIN` is loaded again.
+   - Twin-Needle width caps (`2.0–6.0 mm`) and Straight-Stitch Plate limits are enforced from the pattern's scaled excursion at `W_max`.
+   - Saving `#150` into Sequence Memory (`Abc`) stores only stitch number `#150`, so sequences revert to stock `#150` after a reboot until reloaded from USB.
+
+---
+
+## 8. Pre-Flash RX63N Emulator & Live Web Front Panel (`emulator/`)
+
+Before copying any custom `.lof` onto a USB stick, boot and test it interactively on your computer using the built-in Ghidra P-Code emulator (`emulator/sew_emu.sh`, requires JDK 21+ and Ghidra 12.x):
+
+![Interactive RX63N Pre-Flash Emulator Web Front Panel](images/14_emulator_ui.png)
+
+### Automated Pre-Flash Safety Checks
+Run headless boot verification across Sewing Mode and Embroidery Mode:
+
+```bash
+emulator/sew_emu.sh --check build/OP314057A_SmoothJump_ReHome_2965.lof        # Sewing Mode boot & safety check
+emulator/sew_emu.sh --check --emb build/OP314057A_SmoothJump_ReHome_2965.lof  # Embroidery Mode boot & safety check
+```
+
+Every `--check` run verifies Motorola S-record checksums, confirms bootloader protection (`< 0xFFFDC000`), traces `_INITSCT` -> `main()` -> superloop with zero CPU exceptions/halts, and verifies safe stack bounds (`PASS`).
+
+### Interactive Browser Front Panel
+Launch the virtual machine console and open **`http://127.0.0.1:8765/`** in your browser:
+
+```bash
+emulator/sew_emu.sh build/OP314057A_SmoothJump_ReHome_2965.lof        # Boot in Sewing Mode
+emulator/sew_emu.sh --emb build/OP314057A_SmoothJump_ReHome_2965.lof  # Boot in Embroidery Mode
+```
+
+- **Clickable Front Panel & Keyboard Shortcuts:** Click any button on the red console (`Needle Up/Down`, `Tie-Off`, `Snips`, `Sew`/`Seq`/`Abc`/`Set`, `alt.`, `i`, `♥→`, `-`/`+`, numeric keypad `0–9`, D-pad, `OK`, `Start/Stop`, `Reverse`) or use keyboard shortcuts (`Arrows` = D-pad, `Enter` = `OK`, `0–9`, `S` = `Set`, `I` = `i`, `-`/`=` = Width).
+- **Hardware Controls & Telemetry:** Adjust the **Foot Pedal** and **Speed Slider**, toggle **Bobbin Winder** / **Presser Foot** switches, switch between **Sewing**, **Embroidery**, and **Factory** boot modes, pause/resume the CPU, capture pixel-exact **LCD PNG** screenshots, and monitor all 10 **Pre-Flash Safety Checks** (`PASS — SAFE TO FLASH`).
+
+---
+
+## 9. Build Variants & USB Flashing
 
 | Build `.lof` File | Jump Peak | Stock Code Bytes Altered | Use Case |
 |---|---|---|---|
-| `OP314057A_SmoothJump_ReHome_2965.lof` | `2965 Hz` | `14 B` (`10 B` Tie-In + `4 B` Fault PC) | **Recommended daily build** — all features enabled |
-| `OP314057A_SmoothJump_ReHome_2600.lof` | `2600 Hz` | `14 B` (`10 B` Tie-In + `4 B` Fault PC) | Heavy fabrics / maximum stepper torque margin |
-| `OP314057A_SmoothJump_ReHome_2965_NoCodeHooks.lof` | `2965 Hz` | **`0 B`** (tables, key pointers & `0xFFF90000+` overlay only) | Zero-stock-code fallback (omits Tie-In & Fault PC capture) |
+| `OP314057A_SmoothJump_ReHome_2965.lof` | `2965 Hz` | `22 B` (`10 B` Tie-In + `4 B` Fault PC + `8 B` USB Sew) | **Recommended daily build** — all features enabled |
+| `OP314057A_SmoothJump_ReHome_2600.lof` | `2600 Hz` | `22 B` (`10 B` Tie-In + `4 B` Fault PC + `8 B` USB Sew) | Heavy fabrics / maximum stepper torque margin |
+| `OP314057A_SmoothJump_ReHome_2965_NoCodeHooks.lof` | `2965 Hz` | **`0 B`** (tables, key pointers & `0xFFF90000+` overlay only) | Zero-stock-code fallback (omits Tie-In, Fault PC & USB Sew hooks) |
 | `OP314057A_SmoothJump_ReHome_2600_NoCodeHooks.lof` | `2600 Hz` | **`0 B`** | Zero-stock-code conservative build |
 
 ### USB Flashing Procedure

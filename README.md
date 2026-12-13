@@ -2,7 +2,7 @@
 
 Open-source custom firmware patcher and emulator for Renesas RX63N-based sewing and embroidery machines (firmware **`OP314057A`**, v00057). Patch **your own copy** of the stock firmware file, preview it in the built-in emulator, and flash it via USB.
 
-## Custom Menus (Emulator LCD Screenshots)
+## Custom Menus & Tools Showcase
 
 | Re-Home & Resume (`Set` → `alt.`) | Auto-Rewind (`−` / `+`) | `0.1 mm` Micro-Nudge (`Arrows`) |
 | :---: | :---: | :---: |
@@ -11,6 +11,12 @@ Open-source custom firmware patcher and emulator for Renesas RX63N-based sewing 
 | ![Corner-Pause Top-Left](docs/images/06_corner_pause_tl.png) | ![Corner-Pause Center](docs/images/07_corner_pause_center.png) | ![Frame Sensor Error](docs/images/05_rehome_frame_error.png) |
 | **Diagnostic `1/3` Live Sensors (`Set` → `i`)** | **Diagnostic `2/3` Critical Fault** | **Diagnostic `3/3` Last Popup** |
 | ![Diagnostic Page 1 Live](docs/images/08_diag_page1_live.png) | ![Diagnostic Page 2 Critical Fault](docs/images/09_diag_page2_crit.png) | ![Diagnostic Page 3 Last Popup](docs/images/10_diag_page3_popup.png) |
+| **USB Custom Stitches (`Set` → `♥→` Sew)** | **Sewing Settings (`Set`)** | **Embroidery Settings (`Set`)** |
+| ![USB Custom Stitches](docs/images/12_usb_sew_patterns.png) | ![Sewing Settings](docs/images/11_sew_settings.png) | ![Embroidery Settings](docs/images/01_emb_settings.png) |
+
+| USB Stitch Pattern Designer (Offline Browser App) | Pre-Flash RX63N Emulator & Live Web Front Panel |
+| :---: | :---: |
+| [![USB Sewing Pattern Designer](docs/images/13_stitch_designer.png)](#custom-sewing-pattern-designer) | [![Pre-Flash RX63N Emulator](docs/images/14_emulator_ui.png)](#pre-flash-emulator-optional) |
 
 ## What It Adds
 
@@ -35,6 +41,10 @@ Open-source custom firmware patcher and emulator for Renesas RX63N-based sewing 
 6. **Smoother Foot-Pedal Curve & Optional Reverse Debounce**
    - Gives finer low-speed control on the foot pedal and speed slider while staying safely above low-speed motor stall thresholds.
    - Reverse button (`↩`) keeps stock debounce by default, with optional faster-response flags (`--reverse-debounce fast_reverse` or `global3`).
+7. **USB Custom Sewing Patterns (`Set` → `♥→` in Sewing Mode) + Local Pattern Designer App**
+   - Loads a validated `SEWMOD.BIN` bank (`1–16` custom sewing motifs, up to `250` stitches each) directly from a FAT32 USB stick into unused high SRAM — **zero internal ROM or DataFlash writes**.
+   - Re-maps built-in pattern **`#150`** cleanly in RAM when a custom bank is loaded (falling back automatically to stock `#150` on cold boot), with live Needle-Up / Motor-Idle safety gates, width-aware Twin-Needle / Straight-Plate limits, and wrap-around slew clamping.
+   - Includes a zero-dependency local web editor (`tools/sew_pattern_designer/index.html`) driven directly by extracted hardware constants (`machine_limits.json`) plus a CLI verifier (`tools/verify_sewmod.py`).
 
 > [!IMPORTANT]
 > **This repository contains NO manufacturer firmware, no dumps, and no decompiled code.**
@@ -48,6 +58,7 @@ Open-source custom firmware patcher and emulator for Renesas RX63N-based sewing 
 - **Tested on a real PFAFF creative 1.5** (hardware variant **A**, old cutting mechanism, firmware `OP314057A`) as well as in the full RX63N emulator test suite.
   The official firmware can be downloaded from the manufacturer's page: <https://manual.pfaff.com/creative-one-five>
   This is an unofficial project, not affiliated with or endorsed by the manufacturer; product and brand names belong to their owners and are mentioned only to state compatibility.
+- **Note on `v0.2.0` (USB Custom Sewing Patterns & Pattern Designer):** Verified in the full RX63N emulator suite (virtual FAT32 USB + sewing stepper execution), **not yet tested on real hardware** — test custom stitches on scrap fabric first, or build with `--no-usb-sew-patterns` to use only the `v0.1.0` hardware-tested feature set. See [CHANGELOG.md](CHANGELOG.md).
 - **Flashing modified firmware can brick your machine and voids your warranty. Use at your own risk, no warranty, no liability.**
 - Check the laws that apply to you (reverse engineering / interoperability) before using or redistributing anything.
 
@@ -66,7 +77,7 @@ python3 tools/build_smooth_jump_rehome_mod.py --preset default --compare
 # Optional: heavy-fabric preset (2600 Hz) or zero-stock-instruction fallback:
 python3 tools/build_smooth_jump_rehome_mod.py --preset conservative
 python3 tools/build_smooth_jump_rehome_mod.py --preset default \
-  --tiein-stitches 0 --no-diag-fault-hook --reverse-debounce stock \
+  --tiein-stitches 0 --no-diag-fault-hook --reverse-debounce stock --no-usb-sew-patterns \
   --out-lof build/OP314057A_SmoothJump_ReHome_2965_NoCodeHooks.lof \
   --out-bin build/OP314057A_SmoothJump_ReHome_2965_NoCodeHooks.bin
 
@@ -82,6 +93,7 @@ python3 tools/lof_tool.py verify build/OP314057A_SmoothJump_ReHome_2965.lof
 - `--no-corner-pause` / `--no-diag-overlay` / `--no-diag-fault-hook` — disable individual modules
 - `--pedal-lut {soft,stock}` — foot-pedal / slider curve (default `soft`)
 - `--reverse-debounce {stock,fast_reverse,global3}` — reverse key response (`stock` default)
+- `--usb-sew-patterns` / `--no-usb-sew-patterns` — USB-to-RAM custom sewing pattern loader (`enabled` by default)
 - Custom `--f-start` / `--f-max` / `--ramp-power` values outside `default`/`conservative` require an explicit PID-calibrated `--motor-tiers` list.
 
 </details>
@@ -94,9 +106,27 @@ python3 tools/lof_tool.py verify build/OP314057A_SmoothJump_ReHome_2965.lof
 
 The tools refuse to write anything in the protected bootloader region (`>= 0xFFFDC000`).
 
+## Custom Sewing Pattern Designer
+
+Design your own decorative/utility stitches offline on the machine's real `0.125 mm` × `0.1 mm` stepper grid with live hardware checks (`7.0 mm` throat plate, Twin-Needle `1.6–6.0 mm` & Straight-Plate guards, `±5.0 mm` feed limits, slew speed caps, and `6,032 B` high-SRAM gauge):
+
+![USB Sewing Pattern Designer](docs/images/13_stitch_designer.png)
+
+```bash
+# Open tools/sew_pattern_designer/index.html directly in your browser (or serve locally):
+python3 -m http.server 8000 --directory tools/sew_pattern_designer
+
+# Export SEWMOD.BIN from the app, verify it locally, and copy to FAT32 USB root (0:/SEWMOD.BIN):
+python3 tools/verify_sewmod.py SEWMOD.BIN
+```
+
+On the machine (with **Motor Stopped** and **Needle UP**), press **`Set` → `♥→`** in Sewing Mode to mount USB, select a pattern (`−`/`+`), and press **`OK`** to activate it on slot **`#150`**. See [docs/USER_MANUAL.md](docs/USER_MANUAL.md) ([Deutsch](docs/USER_MANUAL.de.md)) for full editor controls.
+
 ## Pre-Flash Emulator (Optional)
 
-`emulator/` contains a P-Code based RX63N emulator (using Ghidra's emulation framework) with an interactive web front panel so you can boot and test your `.lof` before flashing:
+`emulator/` contains a Ghidra P-Code based RX63N emulator with an interactive web front panel (`http://127.0.0.1:8765/`) so you can boot, test buttons/LCD menus, and run automated pre-flash safety checks on your `.lof` before flashing:
+
+![Interactive RX63N Pre-Flash Emulator](docs/images/14_emulator_ui.png)
 
 ```bash
 emulator/sew_emu.sh --check build/OP314057A_SmoothJump_ReHome_2965.lof        # sewing mode check
@@ -110,8 +140,12 @@ emulator/sew_emu.sh --emb build/OP314057A_SmoothJump_ReHome_2965.lof          # 
 |---|---|
 | [docs/USER_MANUAL.md](docs/USER_MANUAL.md) / [Deutsch](docs/USER_MANUAL.de.md) | Illustrated Operator Manual (English & German) with emulator screenshots |
 | [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) / [Deutsch](docs/HOW_IT_WORKS.de.md) | Technical deep-dive into the `.lof` format, patches, memory map, and emulator (English & German) |
+| [CHANGELOG.md](CHANGELOG.md) | Version history (`v0.1.0` hardware-tested, `v0.2.0` emulator-verified) |
 | `tools/build_smooth_jump_rehome_mod.py` | Firmware patcher (presets, PID validator, and RXv1 assembler) |
 | `tools/lof_tool.py` | Unpack, repack, and verify `.lof` (Motorola S-record) files |
+| `tools/sew_pattern_designer/` | Local offline Custom Sewing Pattern Designer UI + `machine_limits.json` |
+| `tools/verify_sewmod.py` | CLI decoder & hardware-bounds verifier for `SEWMOD.BIN` |
+| `tools/generate_sew_designer_assets.py` | Single-source spec generator for `machine_limits.json` & inline HTML fallback |
 | `emulator/` | Pre-flash emulator + web UI |
 | `firmware/` | Put **your** stock firmware here (ignored by git) |
 

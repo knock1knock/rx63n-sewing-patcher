@@ -1,0 +1,239 @@
+{
+  "schema_version": 1,
+  "format": {
+    "magic_ascii": "SEW1",
+    "magic_u32": 1397053233,
+    "version": 1,
+    "header_bytes": 16,
+    "dir_entry_bytes": 24,
+    "native_header_bytes": 22,
+    "max_patterns": 16,
+    "max_stitches_per_pattern": 250,
+    "max_bank_bytes": 6032,
+    "max_name_chars": 11,
+    "sram_ctrl_addr": "0x0001E840",
+    "sram_bank_addr": "0x0001E870",
+    "staging_buf_addr": "0x00003000",
+    "slot_number": 150,
+    "internal_id": 182
+  },
+  "mechanics": {
+    "throat_plate_mm": 7.0,
+    "bight_mm_per_step": 0.125,
+    "bight_min_steps": -28,
+    "bight_max_steps": 28,
+    "bight_center_offset_steps": 40,
+    "max_db_per_stitch": 56,
+    "forbidden_db_opcode": -128,
+    "w_min_default": 0,
+    "w_base": 28,
+    "w_max_limit": 28,
+    "w_step": 2,
+    "w_mm_per_unit": 0.25,
+    "feed_mm_per_unit": 0.1,
+    "feed_min_units": -50,
+    "feed_max_units": 50,
+    "l_min_default": 0,
+    "l_base": 50,
+    "l_max_limit": 50,
+    "l_thresh_fixed": 0,
+    "de1_fixed": 21,
+    "de3_fixed": 1,
+    "de4_fixed": 0,
+    "de5_fixed": 0,
+    "df0_dd9_u16_be": 32011,
+    "df0_fixed": 1000,
+    "dd9_fixed": 11,
+    "da7_lo_allowed": [
+      0,
+      4,
+      6
+    ],
+    "da9_allowed": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "anchor_modes": {
+      "0": "Center",
+      "1": "Left",
+      "2": "Right"
+    },
+    "feed_calibration_lut": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      46
+    ],
+    "slew_bight_threshold": 46,
+    "slew_feed_threshold": 90,
+    "slew_bight_clamp_max": 56,
+    "slew_feed_clamp_max": 100,
+    "dense_stack_warn_mm": 0.5,
+    "reverse_drift_warn_mm": 3.0
+  },
+  "needle_plates": [
+    {
+      "id": "std_7mm",
+      "label": "Standard 7.0 mm Plate",
+      "type": "standard",
+      "rom_idx": null,
+      "ratio_70": 70,
+      "max_safe_steps": 28,
+      "twin_mm10": 0
+    },
+    {
+      "id": "twin_1_6",
+      "label": "Twin Needle 1.6 mm",
+      "type": "twin",
+      "rom_idx": 0,
+      "ratio_70": 54,
+      "max_safe_steps": 21,
+      "twin_mm10": 16
+    },
+    {
+      "id": "twin_2_0",
+      "label": "Twin Needle 2.0 mm",
+      "type": "twin",
+      "rom_idx": 1,
+      "ratio_70": 50,
+      "max_safe_steps": 20,
+      "twin_mm10": 20
+    },
+    {
+      "id": "twin_2_5",
+      "label": "Twin Needle 2.5 mm",
+      "type": "twin",
+      "rom_idx": 2,
+      "ratio_70": 45,
+      "max_safe_steps": 18,
+      "twin_mm10": 25
+    },
+    {
+      "id": "twin_3_0",
+      "label": "Twin Needle 3.0 mm",
+      "type": "twin",
+      "rom_idx": 3,
+      "ratio_70": 40,
+      "max_safe_steps": 16,
+      "twin_mm10": 30
+    },
+    {
+      "id": "twin_4_0",
+      "label": "Twin Needle 4.0 mm",
+      "type": "twin",
+      "rom_idx": 4,
+      "ratio_70": 30,
+      "max_safe_steps": 12,
+      "twin_mm10": 40
+    },
+    {
+      "id": "twin_6_0",
+      "label": "Twin Needle 6.0 mm",
+      "type": "twin",
+      "rom_idx": 5,
+      "ratio_70": 10,
+      "max_safe_steps": 4,
+      "twin_mm10": 60
+    },
+    {
+      "id": "straight",
+      "label": "Straight Stitch Plate",
+      "type": "straight",
+      "rom_idx": null,
+      "ratio_70": 0,
+      "max_safe_steps": 0,
+      "twin_mm10": 0
+    }
+  ],
+  "tension_presets": [
+    {
+      "idx": 0,
+      "rom_val": 16,
+      "label": "Preset 0 (tension=16)"
+    },
+    {
+      "idx": 1,
+      "rom_val": 15,
+      "label": "Preset 1 (tension=15)"
+    },
+    {
+      "idx": 2,
+      "rom_val": 18,
+      "label": "Preset 2 (tension=18)"
+    },
+    {
+      "idx": 3,
+      "rom_val": 18,
+      "label": "Preset 3 (tension=18)"
+    },
+    {
+      "idx": 4,
+      "rom_val": 22,
+      "label": "Preset 4 (tension=22)"
+    },
+    {
+      "idx": 5,
+      "rom_val": 20,
+      "label": "Preset 5 (tension=20)"
+    },
+    {
+      "idx": 6,
+      "rom_val": 25,
+      "label": "Preset 6 (tension=25)"
+    },
+    {
+      "idx": 8,
+      "rom_val": 40,
+      "label": "Preset 8 (tension=40)"
+    }
+  ]
+}

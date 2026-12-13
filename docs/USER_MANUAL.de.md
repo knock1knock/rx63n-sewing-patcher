@@ -13,7 +13,7 @@ Dieses Handbuch erklärt die Bedienung aller neuen Funktionen der modifizierten 
 |---|---|---|
 | **`Set`** | `K19` (`0x13`) | Öffnet **Stick-Einstellungen** (`scr=0x01`), auch bei aktiver Homing-Sperre; bricht Abfragen ab, macht im Micro-Nudge Verschiebungen rückgängig (`SET=Undo`), beendet Corner-Pause (`SET=Exit`) oder schließt das Diagnose-Menü (`SET=Exit`). |
 | **`alt.`** | `K18` (`0x12`) | **In `Set` (Sticken):** startet **Re-Home & Resume**. |
-| **`♥→` (Memory)** | `K23` (`0x17`) | **In `Set` (Sticken):** startet **Corner-Pause** (`TL -> TR -> BR -> BL -> Mitte -> Zurück`). |
+| **`♥→` (Memory)** | `K23` (`0x17`) | **In `Set` (Sticken):** startet **Corner-Pause** (`TL -> TR -> BR -> BL -> Mitte -> Zurück`). **In `Set` (Nähen, ohne Stickaggregat):** öffnet **Eigene USB-Nähmuster** (`SEWMOD.BIN`). |
 | **`i` (Info)** | `K17` (`0x11`) | **In `Set` (Sticken ODER Nähen, auch ohne Stickaggregat):** öffnet das **3-seitige Diagnose-Display**. |
 | **`−` / `+` (Stichbreite)** | `K13` / `K14` | **Auf `RE-HOME COMPLETE!`:** stellt den **Auto-Rewind** (`0..10` Stiche, Standard `08`) ein. |
 | **Pfeiltasten `◀ ▲ ▼ ▶`** | `K28`–`K31` | **Im Micro-Nudge:** verschiebt das Motiv in `0,1 mm`-Schritten (`X L/R`, `Y U/D`, bis `±5,0 mm` bzw. Rahmengrenze). **In der Diagnose:** blättert durch die Seiten. |
@@ -26,7 +26,7 @@ Dieses Handbuch erklärt die Bedienung aller neuen Funktionen der modifizierten 
 
 ---
 
-## 1. Option-A Smooth-Jump (Automatisch immer aktiv)
+## 1. Sanfte Sprungrampen / Smooth-Jump (Automatisch immer aktiv)
 
 Lange Sprungstiche (`> 4,5 mm`) und lange Stiche nutzen eine sanftere Beschleunigungs- und Bremskurve (`p = 1,25`) statt der abrupten Standardrampe (`950 -> 4077 Hz`). Sowohl der Anfahrtschritt (`T0 -> T1`) als auch der asymmetrische Bremsschritt der Original-ISR (`T2 -> T0`) bleiben unter den Werkslimits, während die Hauptmotor-Geschwindigkeitsstufen (`0xFFE49A2F..3A`) passend zum Nadelhub skaliert sind.
 
@@ -116,7 +116,7 @@ Zeigt Live-Sensoren, Motor-PWM/Encoder-Werte und die **genaue Firmware-Aufrufadr
 - **Beenden:** **`Set` (`K19`)** (kehrt sauber ins Einstellungsmenü zurück).
 
 ![Näh-Einstellungen Mode 4 (ohne Stickaggregat)](images/11_sew_settings.png)
-*Näh-Einstellungen (`Set`): Hier **`i`** drücken, um im reinen Nähbetrieb Fehlerdiagnose und Live-Sensoren zu prüfen.*
+*Näh-Einstellungen (`Set`): Drücke **`i`** für Live-Diagnose oder **`♥→`**, um eigene Nähstiche per USB (`0:/SEWMOD.BIN`) ohne Stickaggregat zu laden.*
 
 - Seite 1 Live-Sensoren: ![Diagnose Seite 1 — Live-Sensoren](images/08_diag_page1_live.png)
 - Seite 2 Geschützter kritischer Fehler: ![Diagnose Seite 2 — Kritischer Fehler](images/09_diag_page2_crit.png)
@@ -164,13 +164,92 @@ Seite 1 aktualisiert sich automatisch ohne Tastendruck, sobald sich ein Sensor-,
 
 ---
 
-## 7. Build-Varianten & USB-Update
+## 7. Eigene Stiche entwerfen & per USB laden (`tools/sew_pattern_designer/` + `Set` → `♥→`)
+
+> [!WARNING]
+> **Neu in `v0.2.0` (noch nicht auf echter Hardware getestet):** Der USB-Nähmuster-Loader und der Pattern Designer haben alle RX63N-Emulator-Tests bestanden, wurden **aber noch nicht an einer echten Maschine getestet**. Teste eigene Muster zuerst langsam auf Probestoff oder nutze `--no-usb-sew-patterns` für den auf Hardware getesteten `v0.1.0`-Funktionsumfang.
+
+Mit dem lokalen **Pattern Designer** zeichnest du eigene Zier-, Satin- oder Nutzstiche direkt auf dem echten Schrittmotor-Raster der Maschine und lädst sie per USB sauber in den Arbeitsspeicher — ohne Flash-ROM oder DataFlash anzutasten.
+
+### Schritt 1: Stiche im Browser entwerfen
+Öffne **`tools/sew_pattern_designer/index.html`** direkt per Doppelklick im Browser (läuft offline über `file://`) oder starte einen lokalen Webserver:
+
+```bash
+python3 -m http.server 8000 --directory tools/sew_pattern_designer
+# Im Browser öffnen: http://127.0.0.1:8000/
+```
+
+![Interaktiver USB Sewing Pattern Designer](images/13_stitch_designer.png)
+
+- **Musterbank (links oben):** Verwalte **`1–16` Muster** in einer `SEWMOD.BIN`-Datei (`+ New`, `Duplicate`, `Samples` zum Zurücksetzen, `Delete`). Die Anzeige oben rechts überwacht live das **`6.032 B`** große RAM-Budget.
+- **Mustereinstellungen (links unten):**
+  - Vergib einen **Namen** (`11` ASCII-Zeichen für das LCD), **Start Bight** (`-28..+28` Schritte) und **Anchor Mode** (`Center`, `Left`, `Right`).
+  - Definiere Standard- und Verstellbereiche für Breite (**`W_min / W_def / W_max`**, `0..28`, `28 = 7,0 mm`), Länge (**`L_min / L_def / L_max`**, `0..50`, `50 = 5,0 mm`) und **Fadenspannung**.
+  - **Single-Motif Auto-Stop** stoppt die Maschine nach genau 1 Motivdurchlauf statt endlos zu wiederholen.
+- **Editor-Raster (Mitte):**
+  - **Klick** ins Raster setzt einen neuen Einstich (eingerastet auf echte `0,125 mm` Breite × `0,1 mm` Transport); **Ziehen** verschiebt Punkte; **Doppelklick** markiert einen Punkt zur exakten Zahlenbearbeitung in der rechten Tabelle (`dB` / `dF`).
+  - Werkzeuge: **`Undo` / `Redo`**, **`Mirror L/R`**, **`Mirror Fwd/Rev`**, **`Scale 80% W`** und **`Auto-Close Repeat`** (schließt das Ende eines fortlaufenden Rapports sauber zurück zum `Start Bight`).
+  - Wähle oben die **Stichplatte / Nadel** (`Standard 7.0 mm`, `Twin Needle 1.6–6.0 mm`, `Straight-Stitch Plate`), um die sicheren Nadelgrenzen live anzuzeigen.
+- **Sicherheit, Vorschau & Export (rechts & oben):**
+  - **Hardware Safety & Slew Analysis** warnt in Echtzeit vor Stichplatten-Kollisionen, starkem Rückwärts-Versatz, Stichanhäufungen (`< 0,5 mm`) und automatischen Sprung-Geschwindigkeitsbegrenzungen.
+  - Prüfe die **Tiled Fabric Strip Preview** für einen mehrfachen Rapport und klicke auf **`Export SEWMOD.BIN`** (oder **`Import SEWMOD.BIN`**, um bestehende Dateien weiterzubearbeiten).
+- **Optionale CLI-Prüfung:**
+  ```bash
+  python3 tools/verify_sewmod.py SEWMOD.BIN
+  ```
+
+### Schritt 2: Auf der Maschine laden & nähen (`Set` → `♥→`)
+
+![USB-Nähmuster-Auswahl auf dem Maschinen-Display](images/12_usb_sew_patterns.png)
+
+1. Kopiere `SEWMOD.BIN` ins Hauptverzeichnis eines FAT32-USB-Sticks (`0:/SEWMOD.BIN`) und stecke ihn in die Maschine.
+2. Voraussetzung ist eine Build-Variante mit aktiviertem USB-Muster-Loader (`2965.lof` oder `2600.lof`, nicht `NoCodeHooks`).
+3. Im **Nähmodus** bei **stehendem Motor** und **Nadel OBEN**: drücke **`Set` (`K19`) → `♥→` (`K23`)**.
+4. Wähle mit **`▲` / `▼` (`−` / `+`)** dein gewünschtes Muster (**`alt.`** lädt nach einem Stickwechsel neu ein, **`Set`** bricht sicher ab).
+5. Drücke **`OK`**, um das Muster auf Stich **`#150`** zu legen — Breite, Länge, Spiegeln und Fadenspannung am Bedienfeld funktionieren danach ganz normal.
+6. **Sicherheits- & Flüchtigkeitshinweise:**
+   - Es wird nichts dauerhaft ins Flash-ROM oder DataFlash geschrieben; nach dem Ausschalten der Maschine läuft wieder Originalstich `#150`, bis `SEWMOD.BIN` erneut per USB geladen wird.
+   - Zwillingsnadel- (`2,0–6,0 mm`) und Geradstichplatten-Schutz werden dynamisch gegen die bei `W_max` skalierte Breite geprüft.
+   - Der Sequenzspeicher (`Abc`) speichert nur die Stichnummer `#150`, daher laufen gespeicherte Kombis nach einem Neustart wieder mit Originalstich `#150`.
+
+---
+
+## 8. Pre-Flash RX63N Emulator & Web-Bedienfeld (`emulator/`)
+
+Bevor du eine selbst gebaute `.lof`-Datei auf einen USB-Stick kopierst, kannst du sie auf deinem Rechner komplett im eingebauten Ghidra-P-Code-Emulator testen (`emulator/sew_emu.sh`, benötigt JDK 21+ und Ghidra 12.x):
+
+![Interaktives Web-Bedienfeld des RX63N-Emulators](images/14_emulator_ui.png)
+
+### Automatische Sicherheitsprüfung (`--check`)
+Startet die Firmware im Headless-Modus im Näh- bzw. Stickbetrieb:
+
+```bash
+emulator/sew_emu.sh --check build/OP314057A_SmoothJump_ReHome_2965.lof        # Test im Nähmodus
+emulator/sew_emu.sh --check --emb build/OP314057A_SmoothJump_ReHome_2965.lof  # Test im Stickmodus
+```
+
+Dabei prüft der Emulator alle S-Record-Prüfsummen, den Bootloader-Schutz (`< 0xFFFDC000`), den Startverlauf `_INITSCT` → `main()` → Hauptschleife ohne CPU-Abstürze sowie den Stack-Verbrauch (`PASS`).
+
+### Interaktives Browser-Bedienfeld
+Starte den Live-Emulator und öffne **`http://127.0.0.1:8765/`** im Browser:
+
+```bash
+emulator/sew_emu.sh build/OP314057A_SmoothJump_ReHome_2965.lof        # Nähmodus starten
+emulator/sew_emu.sh --emb build/OP314057A_SmoothJump_ReHome_2965.lof  # Stickmodus starten
+```
+
+- **Bedienfeld & Tastatur:** Klicke direkt auf alle Tasten der virtuellen Front (`Nadel Hoch/Tief`, `Vernähen`, `Fadenabschneider`, `Sew`/`Seq`/`Abc`/`Set`, `alt.`, `i`, `♥→`, `-`/`+`, Ziffernblock `0–9`, Steuerkreuz, `OK`, `Start/Stopp`, `Rückwärts`) oder nutze die Tastatur (`Pfeile` = Steuerkreuz, `Enter` = `OK`, `0–9`, `S` = `Set`, `I` = `i`, `-`/`=` = Breite).
+- **Hardware-Regler & Telemetrie:** Steuere **Fußanlasser** und **Geschwindigkeitsregler**, schalte **Spuler** / **Nähfuß**, wechsle zwischen **Näh-**, **Stick-** und **Service-Boot**, pausiere die CPU, speichere **LCD-Screenshots als PNG** und prüfe alle 10 grünen **Pre-Flash-Sicherheitschecks** (`PASS — SAFE TO FLASH`).
+
+---
+
+## 9. Build-Varianten & USB-Update
 
 | `.lof`-Datei | Max. Sprungrate | Geänderter Originalcode | Einsatzbereich |
 |---|---|---|---|
-| `OP314057A_SmoothJump_ReHome_2965.lof` | `2965 Hz` | `14 B` (`10 B` Tie-In + `4 B` Fehler-PC) | **Empfohlener Standard** — alle Funktionen aktiv |
-| `OP314057A_SmoothJump_ReHome_2600.lof` | `2600 Hz` | `14 B` (`10 B` Tie-In + `4 B` Fehler-PC) | Schwere Stoffe / maximale Drehmomentreserve |
-| `OP314057A_SmoothJump_ReHome_2965_NoCodeHooks.lof` | `2965 Hz` | **`0 B`** (nur Tabellen, Tasten-Zeiger & `0xFFF90000+` Overlay) | Variante ohne Code-Hooks (ohne Tie-In & Fehler-PC) |
+| `OP314057A_SmoothJump_ReHome_2965.lof` | `2965 Hz` | `22 B` (`10 B` Tie-In + `4 B` Fehler-PC + `8 B` USB-Stich) | **Empfohlener Standard** — alle Funktionen aktiv |
+| `OP314057A_SmoothJump_ReHome_2600.lof` | `2600 Hz` | `22 B` (`10 B` Tie-In + `4 B` Fehler-PC + `8 B` USB-Stich) | Schwere Stoffe / maximale Drehmomentreserve |
+| `OP314057A_SmoothJump_ReHome_2965_NoCodeHooks.lof` | `2965 Hz` | **`0 B`** (nur Tabellen, Tasten-Zeiger & `0xFFF90000+` Overlay) | Variante ohne Code-Hooks (ohne Tie-In, Fehler-PC & USB-Stich) |
 | `OP314057A_SmoothJump_ReHome_2600_NoCodeHooks.lof` | `2600 Hz` | **`0 B`** | Konservative Variante ohne Code-Hooks |
 
 ### USB-Flashing-Anleitung

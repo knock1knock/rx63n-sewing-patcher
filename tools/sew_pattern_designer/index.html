@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RX63N USB Sewing Pattern Designer (SEWMOD.BIN)</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>USB Sewing Pattern Designer (SEWMOD.BIN)</h1>
+      <div class="sub">Hardware-quantized 0.125 mm bight × 0.1 mm feed editor for custom RAM slot #150</div>
+    </div>
+    <div class="topbar-actions">
+      <div class="gauge" title="High-SRAM pattern bank usage (0x0001E870..0x0001FFFF)">
+        <span id="sramUsageText">0 / 6032 B</span>
+        <div class="gauge-bar"><div class="gauge-fill" id="sramUsageFill" style="width:0%"></div></div>
+      </div>
+      <label class="btn-row">
+        <button id="btnImport" type="button">Import SEWMOD.BIN</button>
+        <input id="fileImport" type="file" accept=".bin" hidden>
+      </label>
+      <button id="btnExport" type="button" class="primary">Export SEWMOD.BIN</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Left Column: Pattern Bank + Parameters -->
+    <section class="card">
+      <h2>Pattern Bank (1..16)</h2>
+      <div id="bankList" class="bank-list"></div>
+      <div class="btn-row">
+        <button id="btnAddPat" type="button">+ New</button>
+        <button id="btnDupPat" type="button">Duplicate</button>
+        <button id="btnResetSamples" type="button">Samples</button>
+        <button id="btnDelPat" type="button" class="danger">Delete</button>
+      </div>
+
+      <h2>Pattern Settings</h2>
+      <div class="form-grid">
+        <label class="field full">
+          Name (max 11 ASCII chars)
+          <input id="inpName" type="text" maxlength="11" placeholder="MY_STITCH">
+        </label>
+        <label class="field">
+          Start Bight (steps, -28..28)
+          <input id="inpStartB" type="number" min="-28" max="28" step="1">
+        </label>
+        <label class="field">
+          Anchor Mode
+          <select id="selAnchor">
+            <option value="0">0 - Center</option>
+            <option value="1">1 - Left</option>
+            <option value="2">2 - Right</option>
+          </select>
+        </label>
+        <label class="field">
+          W_min / W_def / W_max (0..28)
+          <div class="btn-row">
+            <input id="inpWMin" type="number" min="0" max="28" style="width:62px">
+            <input id="inpWDef" type="number" min="0" max="28" style="width:62px">
+            <input id="inpWMax" type="number" min="0" max="28" style="width:62px">
+          </div>
+        </label>
+        <label class="field">
+          L_min / L_def / L_max (0..50)
+          <div class="btn-row">
+            <input id="inpLMin" type="number" min="0" max="50" style="width:62px">
+            <input id="inpLDef" type="number" min="0" max="50" style="width:62px">
+            <input id="inpLMax" type="number" min="0" max="50" style="width:62px">
+          </div>
+        </label>
+        <label class="field full">
+          Thread Tension Preset (LUT 0xFFE037B8)
+          <select id="selTension"></select>
+        </label>
+        <label class="field full checkbox-row">
+          <input id="chkSingleStop" type="checkbox">
+          Single-Motif Auto-Stop after 1 cycle (da9 bit 0)
+        </label>
+      </div>
+    </section>
+
+    <!-- Center Column: Quantized Bight x Feed Canvas + Tools -->
+    <section class="card">
+      <div class="btn-row" style="justify-content:space-between;align-items:center;">
+        <h2>Bight × Feed Editor Canvas</h2>
+        <div class="btn-row">
+          <label class="field" style="flex-direction:row;align-items:center;gap:6px;">
+            Plate / Needle
+            <select id="selPlate"></select>
+          </label>
+          <button id="btnUndo" type="button">Undo</button>
+          <button id="btnRedo" type="button">Redo</button>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button id="btnAddStitch" type="button">+ Append Stitch</button>
+        <button id="btnDelStitch" type="button">Delete Selected</button>
+        <button id="btnMirrorH" type="button">Mirror L/R</button>
+        <button id="btnMirrorV" type="button">Mirror Fwd/Rev</button>
+        <button id="btnScaleWidth" type="button">Scale 80% W</button>
+        <button id="btnCloseLoop" type="button">Auto-Close Repeat</button>
+      </div>
+
+      <div class="canvas-wrap">
+        <canvas id="editorCanvas" width="520" height="520"></canvas>
+        <div class="legend">
+          <span>Click canvas to append stitch • Drag node to move • Double-click node to select • Red dashes: 7.0 mm throat plate • Cyan box: active twin-needle limit</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: Hardware Safety Engine, Tiled Preview & Stitch Table -->
+    <section class="card">
+      <h2>Hardware Safety & Slew Analysis</h2>
+      <div id="statusPills" class="pill-list"></div>
+
+      <h2>Tiled Fabric Strip Preview (W_def × L_def)</h2>
+      <canvas id="previewCanvas" width="300" height="170"></canvas>
+
+      <h2>Stitch Coordinates (<span id="stitchCountHdr">0 / 250</span>)</h2>
+      <div class="tbl-scroll">
+        <table class="stitch-tbl">
+          <thead>
+            <tr><th>#</th><th>dB (steps)</th><th>dF (0.1mm)</th><th>Abs X (mm)</th></tr>
+          </thead>
+          <tbody id="stitchTbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- MACHINE_LIMITS_START -->
+  <script id="machine-limits-fallback" type="application/json">
+{
+  "schema_version": 1,
+  "format": {
+    "magic_ascii": "SEW1",
+    "magic_u32": 1397053233,
+    "version": 1,
+    "header_bytes": 16,
+    "dir_entry_bytes": 24,
+    "native_header_bytes": 22,
+    "max_patterns": 16,
+    "max_stitches_per_pattern": 250,
+    "max_bank_bytes": 6032,
+    "max_name_chars": 11,
+    "sram_ctrl_addr": "0x0001E840",
+    "sram_bank_addr": "0x0001E870",
+    "staging_buf_addr": "0x00003000",
+    "slot_number": 150,
+    "internal_id": 182
+  },
+  "mechanics": {
+    "throat_plate_mm": 7.0,
+    "bight_mm_per_step": 0.125,
+    "bight_min_steps": -28,
+    "bight_max_steps": 28,
+    "bight_center_offset_steps": 40,
+    "max_db_per_stitch": 56,
+    "forbidden_db_opcode": -128,
+    "w_min_default": 0,
+    "w_base": 28,
+    "w_max_limit": 28,
+    "w_step": 2,
+    "w_mm_per_unit": 0.25,
+    "feed_mm_per_unit": 0.1,
+    "feed_min_units": -50,
+    "feed_max_units": 50,
+    "l_min_default": 0,
+    "l_base": 50,
+    "l_max_limit": 50,
+    "l_thresh_fixed": 0,
+    "de1_fixed": 21,
+    "de3_fixed": 1,
+    "de4_fixed": 0,
+    "de5_fixed": 0,
+    "df0_dd9_u16_be": 32011,
+    "df0_fixed": 1000,
+    "dd9_fixed": 11,
+    "da7_lo_allowed": [
+      0,
+      4,
+      6
+    ],
+    "da9_allowed": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "anchor_modes": {
+      "0": "Center",
+      "1": "Left",
+      "2": "Right"
+    },
+    "feed_calibration_lut": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      46
+    ],
+    "slew_bight_threshold": 46,
+    "slew_feed_threshold": 90,
+    "slew_bight_clamp_max": 56,
+    "slew_feed_clamp_max": 100,
+    "dense_stack_warn_mm": 0.5,
+    "reverse_drift_warn_mm": 3.0
+  },
+  "needle_plates": [
+    {
+      "id": "std_7mm",
+      "label": "Standard 7.0 mm Plate",
+      "type": "standard",
+      "rom_idx": null,
+      "ratio_70": 70,
+      "max_safe_steps": 28,
+      "twin_mm10": 0
+    },
+    {
+      "id": "twin_1_6",
+      "label": "Twin Needle 1.6 mm",
+      "type": "twin",
+      "rom_idx": 0,
+      "ratio_70": 54,
+      "max_safe_steps": 21,
+      "twin_mm10": 16
+    },
+    {
+      "id": "twin_2_0",
+      "label": "Twin Needle 2.0 mm",
+      "type": "twin",
+      "rom_idx": 1,
+      "ratio_70": 50,
+      "max_safe_steps": 20,
+      "twin_mm10": 20
+    },
+    {
+      "id": "twin_2_5",
+      "label": "Twin Needle 2.5 mm",
+      "type": "twin",
+      "rom_idx": 2,
+      "ratio_70": 45,
+      "max_safe_steps": 18,
+      "twin_mm10": 25
+    },
+    {
+      "id": "twin_3_0",
+      "label": "Twin Needle 3.0 mm",
+      "type": "twin",
+      "rom_idx": 3,
+      "ratio_70": 40,
+      "max_safe_steps": 16,
+      "twin_mm10": 30
+    },
+    {
+      "id": "twin_4_0",
+      "label": "Twin Needle 4.0 mm",
+      "type": "twin",
+      "rom_idx": 4,
+      "ratio_70": 30,
+      "max_safe_steps": 12,
+      "twin_mm10": 40
+    },
+    {
+      "id": "twin_6_0",
+      "label": "Twin Needle 6.0 mm",
+      "type": "twin",
+      "rom_idx": 5,
+      "ratio_70": 10,
+      "max_safe_steps": 4,
+      "twin_mm10": 60
+    },
+    {
+      "id": "straight",
+      "label": "Straight Stitch Plate",
+      "type": "straight",
+      "rom_idx": null,
+      "ratio_70": 0,
+      "max_safe_steps": 0,
+      "twin_mm10": 0
+    }
+  ],
+  "tension_presets": [
+    {
+      "idx": 0,
+      "rom_val": 16,
+      "label": "Preset 0 (tension=16)"
+    },
+    {
+      "idx": 1,
+      "rom_val": 15,
+      "label": "Preset 1 (tension=15)"
+    },
+    {
+      "idx": 2,
+      "rom_val": 18,
+      "label": "Preset 2 (tension=18)"
+    },
+    {
+      "idx": 3,
+      "rom_val": 18,
+      "label": "Preset 3 (tension=18)"
+    },
+    {
+      "idx": 4,
+      "rom_val": 22,
+      "label": "Preset 4 (tension=22)"
+    },
+    {
+      "idx": 5,
+      "rom_val": 20,
+      "label": "Preset 5 (tension=20)"
+    },
+    {
+      "idx": 6,
+      "rom_val": 25,
+      "label": "Preset 6 (tension=25)"
+    },
+    {
+      "idx": 8,
+      "rom_val": 40,
+      "label": "Preset 8 (tension=40)"
+    }
+  ]
+}
+  </script>
+  <!-- MACHINE_LIMITS_END -->
+  <script src="sewmod_codec.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

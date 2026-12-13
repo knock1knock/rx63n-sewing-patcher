@@ -3,7 +3,7 @@
 Dieses Dokument erklärt die Patches und Werkzeuge in eigenen Worten. Es enthält **keinen Hersteller-Firmwarecode**; die wenigen genannten Adressen und Werte sind ausschließlich die Parameter, die der Patcher benötigt, um die passenden Stellen in deiner eigenen Kopie von `OP314057A` (v00057) zu finden. Stimmt die SHA-256-Prüfsumme deiner Originaldatei nicht überein, bricht der Patcher ab.
 
 > [!NOTE]
-> Sowohl in der vollständigen RX63N-Emulator-Testsuite verifiziert als auch **an einer echten Maschine der Variante A (`OP314057A`) getestet** (siehe [Einschränkungen](#einschränkungen)).
+> Der `v0.1.0`-Funktionsumfang wurde in der RX63N-Emulator-Testsuite und **an einer echten Maschine der Variante A (`OP314057A`)** getestet. Der neue **`v0.2.0` USB-Nähmuster-Loader** inklusive Pattern Designer ist im Emulator verifiziert, aber **noch nicht auf echter Hardware getestet** (siehe [Einschränkungen](#einschränkungen)).
 
 ---
 
@@ -24,7 +24,7 @@ Der Mikrocontroller ist ein Renesas RX63N mit 2 MiB Flash-Speicher unter `0xFFE0
 
 ---
 
-## 2. Patch 1 – Option A Smooth-Jump (nur Daten-Tabellen)
+## 2. Sanfte Sprungrampen / Smooth-Jump (nur Daten-Tabellen, Original-ISRs unangetastet)
 
 ### Hintergrund
 Der X- und Y-Schlitten des Stickaggregats wird von Schrittmotoren **ohne Positionsrückmeldung** angetrieben. Verliert ein Schrittmotor Schritte (schwerer Stoff, Zug, zu steile Rampe), bemerkt die Maschine das nicht und das Motiv verschiebt sich.
@@ -36,7 +36,7 @@ Die Disassemblierung von `isr_mtu2_embroidery_x_stepper` (`0xFFEB0B2F` / `0xFFEB
 ### Was geändert wird
 Tabelle A existiert einmal für X (`16-Bit`-Elemente) und einmal für Y (`32-Bit`-Elemente). Der Timertakt beträgt `PCLKA/4 = 12 MHz` mit Auto-Clear (`CCLR = 001`), sodass ein Reload-Wert `T_k` der Rate `f_k = 12.000.000 / (T_k + 1)` entspricht.
 
-Mit **Option A** (`--ramp-power 1.25`) bleiben die Original-Stepper-ISRs zu 100 % unangetastet, während sowohl der Startsprung (`T0 -> T1`) als auch das asymmetrische Abbremsen (`T2 -> T0`) strikt unter den Werkslimits bleiben:
+Mit einer **geformten Potenzkurve** (`--ramp-power 1.25`) bleiben die Original-Stepper-ISRs zu 100 % unangetastet, während sowohl der Startsprung (`T0 -> T1`) als auch das asymmetrische Abbremsen (`T2 -> T0`) strikt unter den Werkslimits bleiben:
 
 ```text
 f_k   = sqrt(f_start^2 + (f_max^2 - f_start^2) * (k / 13)^1.25)    für k = 0..13
@@ -61,14 +61,15 @@ Die Kurzstich-Stufen (`idx[6..11] = [20, 23, 25, 27, 30, 35]`) sowie die im Code
 
 ---
 
-## 3. Patch 2 – Re-Home, Auto-Rewind & 0,1 mm Micro-Nudge (Overlay + Tasten-Gates)
+## 3. Re-Home & Resume, Auto-Rewind & `0,1 mm` Micro-Nudge (Overlay + Tasten-Gates)
 
 ### Speicherort
-- Alle Erweiterungen werden gemeinsam in einem einzigen `RxAsm(0xFFF90000)`-Lauf in leerem `0xFF`-Flash assembliert (`5.068` Bytes `0xFFF90000..0xFFF913CB` im Standard-Build; `4.747` Bytes `0xFFF90000..0xFFF9128A` mit `--tiein-stitches 0 --no-diag-fault-hook --reverse-debounce stock`).
-- `35` 4-Byte-**Funktionszeiger** in den Tasten-Dispatch-Tabellen werden umgeleitet:
+- Alle Erweiterungen (Re-Home & Resume, Anstich-Begrenzung, Corner-Pause, Diagnose-Overlay, USB-Nähmuster und optionale Rückwärts-Entprellung) werden gemeinsam in einem einzigen `RxAsm(0xFFF90000)`-Lauf in leerem `0xFF`-Flash assembliert (`8.472` Bytes `0xFFF90000..0xFFF92117` im Standard-Build; `4.750` Bytes `0xFFF90000..0xFFF9128D` mit `--tiein-stitches 0 --no-diag-fault-hook --reverse-debounce stock --no-usb-sew-patterns`).
+- `36` 4-Byte-**Funktionszeiger** in den Tasten-Dispatch-Tabellen werden umgeleitet:
   - `0xFFE4B194`: Stick-Einstellungen `alt.` (`K18`) → Re-Home & Resume.
   - `0xFFE4B1A8`: Stick-Einstellungen `Mem ->` (`K23`) → Punkt-für-Punkt Corner-Pause.
   - `0xFFE4B190` & `0xFFE0323C`: `i` (`K17`) in Stick- & Näh-Einstellungen (`mode=4`) → 3-seitiges Diagnose-Overlay.
+  - `0xFFE03254`: Näh-Einstellungen (`mode=4`) `Mem ->` (`K23`) → USB-Nähmuster-Loader (`0:/SEWMOD.BIN`).
   - `28` Zeiger auf `scr=0x1c / 0x1d / 0x1e` → Trampoline mit `(DAT_00012b68 & 7) == 0`-Prüfung sperren jede unreferenzierte Bewegung bei Fehler (`0` Stack-Overhead).
   - `3` Zeiger für `Set` (`K19` auf `scr=0x1c / 0x1d / 0x1e`) → öffnen `scr=0x01` sicher ohne erneuten Y-Rahmensensor-Scan.
 
@@ -81,7 +82,7 @@ Die Kurzstich-Stufen (`idx[6..11] = [20, 23, 25, 27, 30, 35]`) sowie die im Code
 
 ---
 
-## 4. Patch 3 – Automatische Anstich-Begrenzung (2 optionale ROM-Hooks)
+## 4. Automatische Anstich-Begrenzung (2 optionale ROM-Hooks)
 
 Da `_INITSCT` nur bis `0x0001D33C` initialisiert, liegt der Zustand als **32-Bit-Magic-Wort** unter `0x0001E800..03` (`0x54494501` = armed `"TIE\x01"`, `0x54494502` = active `"TIE\x02"`, `0` = idle). Uninitialisierter SRAM-Müll beim Kaltstart wird verworfen und auf `0` zurückgesetzt.
 
@@ -98,13 +99,40 @@ Da `_INITSCT` nur bis `0x0001D33C` initialisiert, liegt der Zustand als **32-Bit
 
 ---
 
-## 6. Der Emulator (Pre-Flash-Prüfung)
+## 6. Eigene USB-Nähmuster im RAM & Stitch Designer (`--usb-sew-patterns`)
 
-`emulator/SewingEmulator.java` führt die Firmware auf Ghidras RX-P-Code-Emulator aus (kein zyklusgenaues Hardware-Modell, aber mit 128×64-LCD-Framebuffer, Tastenmatrix, Timer/ADC, virtuellem DataFlash-EEPROM, Stickaggregat-Stubs und schnellen Grafik-Abkürzungen). `--check` prüft Prüfsummen, Bootloader-Schutz, Reset-Vektor, Erreichen von `main` & Hauptschleife, CPU-Exceptions und Stackgrenzen.
+### Pattern-Designer-Pipeline (`tools/sew_pattern_designer/`)
+Die lokale Web-App (`tools/sew_pattern_designer/index.html`, ohne Internetverbindung oder Abhängigkeiten nutzbar) stützt sich direkt auf verifizierte Hardware-Konstanten aus dem ROM, sodass kein gezeichnetes Muster mechanische Nadel- oder Transportgrenzen überschreiten kann:
+
+![USB Sewing Pattern Designer](images/13_stitch_designer.png)
+
+- **Einheitliche Hardware-Spezifikation (`tools/generate_sew_designer_assets.py`)**: Exportiert die Zwillingsnadel-Tabelle (`0xFFE62F60`), `0,1 mm`-Transport-LUT (`0xFFE62F66`) und Fadenspannungs-LUT (`0xFFE037B8`) gleichzeitig in `tools/sew_pattern_designer/machine_limits.json` sowie als Inline-Fallback in `index.html`.
+- **Raster-Editor & Container (`sewmod_codec.js`, `app.js`)**: Quantisiert jeden Stich auf `0,125 mm` Breite (`[-28, +28]`) × `0,1 mm` Transport (`[-50, +50]`), prüft live `W_max`-skalierte Stichplatten-Grenzen (`7,0 mm` Standard, `1,6–6,0 mm` Zwillingsnadel, Geradstichplatte) sowie Wrap-Around-Sprunglimits und verpackt `1..16` Muster (je max. `250` Stiche, max. `6.032 B` gesamt) mit CRC32 in `SEWMOD.BIN`.
+- **CLI-Prüfung (`tools/verify_sewmod.py`)**: Prüft jede `SEWMOD.BIN`-Datei vor dem Kopieren auf den USB-Stick vollständig auf CRC32 und alle Hardware-Grenzen.
+
+### Firmware-Speicherlayout ohne Flash-/DataFlash-Schreibzugriffe
+![USB-Nähmuster-Auswahl auf dem Maschinen-Display](images/12_usb_sew_patterns.png)
+
+- **Hoher SRAM statt Flash**: Eigene Zier-/Nutzstiche landen ausschließlich im freien hohen SRAM **`0x0001E840..0x0001FFFF`** (`6.032 B` Bank ab `0x0001E870` + `48 B` Steuerblock bei `0x0001E840`), sauber getrennt oberhalb der Anstich-Begrenzung (`0x0001E800`) und des Diagnose-Speichers (`0x0001E810..3F`). Nach Kaltstart schlägt die Magic-Prüfung (`0x53455731`, `"SEW1"`) fehl, sodass Original-Stich **`#150`** (`ID 182`, `0xFFE071B9`) unverändert läuft.
+- **Einstieg & USB-Mount (`Mode 4 K23` @ `0xFFE03254`)**: Nur bei stehendem Motor und **Nadel TDC OBEN** (`PORTD.6 == 1`). Pumpt USB-Mount-Ereignisse, erzwingt einen sauberen FatFs-Unmount/Remount gegen veraltete Sektor-Caches bei USB-Stick-Wechsel, liest maximal `6.032 B` + `1 B` EOF-Probe in den im Nähmenü freien Puffer `0x00003000..0x00004790` und aktiviert die Magic-Kennung erst nach vollständig bestandener CRC32- und Grenzwertprüfung. War bereits ein Custom-Muster auf `#150` aktiv, wird zuerst sauber auf Original-Stich `#1` (`svc_ffe764b1(1, 0)`) zurückgesetzt.
+- **2 native `4 B`-Hooks (`0xFFE764B1` & `0xFFE7C71C -> 0xFFE7C7C5`)**: Erzwingen stichbreitenabhängige **Zwillingsnadel- (`2,0–6,0 mm`)** und **Geradstichplatten-Grenzen** bei `W_max` sowie die volle **Wrap-Around-Anstiegsprüfung** (`|df_0 - df_{N-1}|`, `|db_0 - db_{N-1}|`) mit Slew-Begrenzung (`<= 56` / `<= 100`). `0x80`-Kontrollopcodes sind gesperrt (Einzelmotiv-Stopp nutzt Header-Bit `da9 Bit 0`). Mit `--no-usb-sew-patterns` bleiben auch diese `8 B` im Originalcode unangetastet.
+- **Hinweis**: Da die Bank rein flüchtig im RAM liegt, kehrt Slot `#150` nach Aus-/Einschalten zum Originalstich zurück (`Abc`-Sequenzspeicher speichert nur Stichnummern).
 
 ---
 
-## 7. Eigene Analyse durchführen
+## 7. Der Emulator (Pre-Flash-Prüfung & Web-Bedienfeld)
+
+`emulator/SewingEmulator.java` (mit `emulator/ui.html` und Startskript `emulator/sew_emu.sh`) führt Firmware-`.lof`- oder `.bin`-Dateien direkt auf Ghidras RX-P-Code-CPU aus (kein zyklusgenaues Hardware-Modell, aber mit realistischer Peripherie zum sicheren Vortesten):
+
+![Interaktives Web-Bedienfeld des RX63N-Emulators](images/14_emulator_ui.png)
+
+- **128×64-LCD & interaktives Bedienfeld (`http://127.0.0.1:8765/`)**: Zeigt live den Bildschirm, ordnet alle Bedientasten (`K1`–`K48`) und Tastaturkürzel zu, bietet Regler für **Fußanlasser** und **Geschwindigkeit**, Schalter für **Spuler** / **Nähfuß**, CPU-Pause, Reset (Normal / Sticken / Service) und PNG-Download.
+- **Automatisierte Vorab-Prüfung (`--check` / `--check --emb`)**: Prüft S-Record-Prüfsummen, Bootloader-Schutz (`< 0xFFFDC000`), Reset-Vektor, Durchlauf von `_INITSCT` bis `main()` und Hauptschleife, CPU-Exceptions sowie Stackgrenzen (`PASS — SAFE TO FLASH`).
+- **Virtuelle Hardware**: Simuliert DataFlash-EEPROM, CMT0/MTU-Timer, Stickaggregat-Sensoren sowie ein virtuelles FAT32-USB-Laufwerk (`disk_status`/`disk_read`) zum Testen eigener `.vp3`- und `SEWMOD.BIN`-Muster.
+
+---
+
+## 8. Eigene Analyse durchführen
 
 1. `python3 tools/lof_tool.py unpack firmware/OP314057A.lof work/stock.bin`
 2. `work/stock.bin` in Ghidra importieren (*Renesas RX*, Little Endian, Basisadresse `0xFFE00000`).
@@ -115,7 +143,7 @@ Da `_INITSCT` nur bis `0x0001D33C` initialisiert, liegt der Zustand als **32-Bit
 
 ## Einschränkungen
 
-- Getestet an einer echten Maschine der Variante A (`OP314057A`); nach dem Flashen eines neuen Custom-Builds trotzdem zuerst auf Probestoff mit niedriger Geschwindigkeit testen.
+- `v0.1.0`-Funktionen wurden an einer echten Maschine der Variante A (`OP314057A`) getestet; das neue **`v0.2.0` USB-Nähmuster-Feature (`--usb-sew-patterns`)** ist bisher nur im Emulator verifiziert und **noch nicht auf echter Hardware getestet** — nach dem Flashen zuerst langsam auf Probestoff testen (oder mit `--no-usb-sew-patterns` deaktivieren).
 - Nur Firmware `OP314057A` v00057 (Hardware-Variante A) wird unterstützt.
 - Langsamere Tabelle-A-Profile verlängern reine Sprungbewegungen (`+37,63 ms` bei 2965 Hz bzw. `+56,67 ms` bei 2600 Hz pro 10-mm-Sprung).
 - **Parkposition-Hinweis**: Original-Parkposition (`emb_ui_ffead04f`) prüft nicht auf `DAT_00012b68`-Homing-Fehler — nach einem abgebrochenen Re-Home zuerst Re-Home abschließen.

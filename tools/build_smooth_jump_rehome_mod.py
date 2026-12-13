@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
 Build the 'Option A Shaped Smooth-Jump + Hardened Re-Home/Nudge + Tie-In
-+ Corner-Pause + Diagnostic Overlay + Pedal/Reverse' firmware for RX63N Sewing Machine (OP314057A).
++ Corner-Pause + Diagnostic Overlay + Pedal/Reverse + USB Patterns' firmware for RX63N Sewing Machine (OP314057A).
 
 Modifications (zero writes >= 0xFFFDC000; 0 stock code bytes overwritten with
---tiein-stitches 0 --no-diag-fault-hook --reverse-debounce stock):
+--tiein-stitches 0 --no-diag-fault-hook --reverse-debounce stock --no-usb-sew-patterns):
   1. Option A Shaped Table A (p = 1.25) + Calibrated Nonlinear-PID Motor Tiers:
      - X-axis Jump Table A (0xFFE5FEFE..0xFFE5FF1F): hold (u16), start (u32), ramp[14] (u16)
      - Y-axis Jump Table A (0xFFE5FFDE..0xFFE6001B): hold (u16), start (u32), ramp[14] (u32)
@@ -45,6 +45,12 @@ Modifications (zero writes >= 0xFFFDC000; 0 stock code bytes overwritten with
      - 64-byte soft curve at 0xFFE38E3C..0xFFE38E7B with verified safe Tier-2 floor & Tier-40 ceiling.
      - --reverse-debounce defaults to 'stock' (0 stock bytes changed); optional 'fast_reverse'
        (6-byte isolated K41 hook @ 0xFFE6A12B: 3 scans vs 7) or 'global3' (0xFFE8864D: 7 -> 3).
+
+  7. USB Custom Sewing Patterns (--usb-sew-patterns default, --no-usb-sew-patterns disables):
+     - Reads validated SEWMOD.BIN (1..16 patterns, <= 6,032 B) from FAT32 USB into magic-tagged
+       high SRAM (0x0001E840..0x0001FFFF) with zero internal ROM or DataFlash writes.
+     - Hooked on Sewing Settings (mode 4) K23 (0xFFE03254) + 2 4-byte code hooks (0xFFE764B1 load,
+       0xFFE7C71C wrap-aware slew speed cap -> 0xFFE7C7C5 merge). Disabled cleanly in NoCodeHooks.
 """
 
 import argparse
@@ -242,6 +248,64 @@ NUDGE_SOFT_LIMIT     = 50    # +/- 5.0 mm (+/- 50 * 0.1 mm)
 DEFAULT_REWIND_CNT   = 8
 DEFAULT_TIEIN_CNT    = 8
 DEFAULT_TIEIN_TIER   = 8
+
+# USB-to-RAM Custom Sewing Patterns (High SRAM above Diag 0x0001E810..0x0001E83F, < 0x00020000)
+ADDR_SEWPAT_CTRL       = 0x0001E840  # 48 B control block (magic-tagged)
+ADDR_SEWPAT_MAGIC      = 0x0001E840  # u32 0x53455731 ("SEW1")
+ADDR_SEWPAT_VER        = 0x0001E844  # u8  version (1)
+ADDR_SEWPAT_COUNT      = 0x0001E845  # u8  pattern_count (1..16)
+ADDR_SEWPAT_ACTIVE     = 0x0001E846  # u8  0xFF=stock, 0..15=active custom index on #150
+ADDR_SEWPAT_CURSOR     = 0x0001E847  # u8  selector UI cursor (0..15)
+ADDR_SEWPAT_SLEW_B     = 0x0001E848  # u8  active_slew_bight (clamped 0..56)
+ADDR_SEWPAT_SLEW_F     = 0x0001E849  # u8  active_slew_feed (clamped 0..100)
+ADDR_SEWPAT_MAX_BIGHT  = 0x0001E84A  # u8  active_max_abs_bight (0..28)
+ADDR_SEWPAT_LAST_ERR   = 0x0001E84B  # u8  last validation/USB error code
+ADDR_SEWPAT_TOTAL_LEN  = 0x0001E84C  # u32 validated bank payload size (<= 6032)
+ADDR_SEWPAT_BANK       = 0x0001E870  # 6,032 B SEWMOD.BIN bank (0x0001E870..0x0001FFFF)
+SEWPAT_BANK_MAX_BYTES  = 6032        # 0x00020000 - 0x0001E870
+SEWPAT_STAGING_BUF     = 0x00003000  # 6,032 B staging inside unused emb filename sort buffer
+SEWPAT_STAGING_EOF     = 0x00004790  # 1-byte overflow probe (SEWPAT_STAGING_BUF + 6032)
+SEWPAT_MAGIC           = 0x53455731  # "SEW1"
+SEWPAT_VERSION         = 1
+SEWPAT_MAX_PATTERNS    = 16
+SEWPAT_MAX_STITCHES    = 250
+CRC32_POLY_REV         = 0xEDB88320
+
+# Sewing custom pattern hooks, RAM slot & safety globals
+ADDR_SEW_STITCH_LOAD   = 0xFFE764B1  # svc_ffe764b1(ushort stitch_num)
+STOCK_SEW_LOAD_BYTES   = bytes.fromhex("60809089")  # SUB #8, SP; MOV.W R1, 6[SP]
+ADDR_SEW_LOAD_RET      = 0xFFE764B5
+ADDR_SEW_SLEW_CALC     = 0xFFE7C71C  # svc_ffe7c71c(ushort internal_id)
+STOCK_SEW_SLEW_BYTES   = bytes.fromhex("60c09109")  # SUB #0xc, SP; MOV.W R1, 0xa[SP]
+ADDR_SEW_SLEW_RET_NORM = 0xFFE7C720
+ADDR_SEW_SLEW_MERGE    = 0xFFE7C7C5  # SLEIGH-verified merge: MOV.B 6[SP], R1; BSR.W 0xffe7c532
+ADDR_STITCH_PTR_150    = 0x0001CA24  # DAT_0001c74c[182] (#150 -> ID 182 = 0xB6)
+STOCK_STITCH_150_PTR   = 0xFFE071B9  # Stock #150 header in ROM
+SEW_CUSTOM_SLOT_NUM    = 150
+SEW_CUSTOM_INTERNAL_ID = 182
+ADDR_SEW_FLAGS_1EF0    = 0x00001EF0  # bit 3 (0x08) = sewing stepper busy
+ADDR_SEW_FLAGS_1ED9    = 0x00001ED9  # bits 0..1 (0x03) = active tie-off / cut cycle
+ADDR_SEW_FLAGS_1EDA    = 0x00001EDA  # bit 1 (0x02) = Twin Needle, bit 2 (0x04) = Straight Plate
+ADDR_SEW_TWIN_IDX      = 0x00001EFA  # Twin needle size index 0..5
+ADDR_SEW_TWIN_TBL      = 0x0001C6C4  # [54, 50, 45, 40, 30, 10] tenths of mm
+
+# FatFs & Renesas USB Host routines (verified in decompiled/05 & 08)
+ADDR_FATFS_MOUNT       = 0xFFE91F2E  # sys_fs_ffe91f2e(drv=R1, fs_ptr=R2)
+ADDR_FATFS_OPEN        = 0xFFE91F77  # sys_fs_ffe91f77(FIL*=R1, wpath=R2, mode=R3) -> R1=FRESULT
+ADDR_FATFS_READ        = 0xFFE9218B  # sys_fs_ffe9218b(FIL*=R1, buf=R2, len=R3, *br=R4) -> R1=FRESULT
+ADDR_FATFS_CLOSE       = 0xFFE92736  # sys_fs_ffe92736(FIL*=R1) -> R1=FRESULT
+ADDR_FATFS_WORK        = 0x0000F8D8  # FATFS FatFs[0]
+ADDR_FATFS_MOUNT_PTR   = 0x00002728  # FATFS* active mount pointer
+ADDR_FATFS_FIL         = 0x00012614  # FIL handle (idle in Sewing Mode)
+ADDR_USB_MSC_DISCONN   = 0x0001D040  # u16: 0 = USB MSC ready, 0xFFFF = detached
+ADDR_USB_TASK_SYS_FS   = 0xFFE8FC1D  # sys_fs_ffe8fc1d()
+ADDR_USB_TASK_MSC      = 0xFFEC7FFC  # usb_drv_ffec7ffc()
+ADDR_USB_TASK_APP      = 0xFFEB70F7  # usb_drv_ffeb70f7()
+ADDR_USB_CHECK_INIT    = 0xFFEBFA9C  # usb_drv_ffebfa9c()
+ADDR_USB_ALT_IDLE      = 0xFFEBA02F  # usb_drv_ffeba02f(0)
+ADDR_DELAY_MS          = 0xFFE6C24F  # sew_hw_ffe6c24f(ms)
+ADDR_SEW_EXIT_SET      = 0xFFE9511A  # sys_fs_ffe9511a() -> exit Mode 4 & draw Mode 1/2
+KEY_ALT                = 0x12        # K18 ('alt.') -> force fresh USB reload inside selector
 
 # Key dispatch table hooks that bypass DAT_00013010 & 2 on stock firmware by calling emb_ui_ffeb3907()
 # (28 4-byte table pointers across scr=0x1c/0x1d/0x1e -> 13 unique handlers; 0 stock code bytes overwritten)
@@ -621,6 +685,10 @@ class RxAsm:
     def emit(self, raw: bytes):
         self.buf.extend(raw)
 
+    def align(self, n: int):
+        while (self.pc() % n) != 0:
+            self.buf.append(0)
+
     def rts(self):
         self.emit(bytes([0x02]))
 
@@ -701,6 +769,17 @@ class RxAsm:
         assert 0 <= disp_bytes <= 510 and (disp_bytes % 2) == 0
         self.emit(bytes([0x5D, (rs_ptr << 4) | rd, disp_bytes // 2]))
 
+    def mov_w_disp_ind(self, disp_bytes: int, rs_ptr: int, rd: int):
+        # MOV.W disp8[Rs_ptr], Rd (sign-extended 16 -> 32; disp 0..510 even)
+        assert 0 <= rs_ptr <= 15 and 0 <= rd <= 15
+        assert 0 <= disp_bytes <= 510 and (disp_bytes % 2) == 0
+        self.emit(bytes([0xDD, (rs_ptr << 4) | rd, disp_bytes // 2]))
+
+    def movu_w_reg(self, rs: int, rd: int):
+        # MOVU.W Rs, Rd (zero-extended 16 -> 32)
+        assert 0 <= rs <= 15 and 0 <= rd <= 15
+        self.emit(bytes([0x5F, (rs << 4) | rd]))
+
     def mov_w_to_ind(self, rs: int, rd_ptr: int):
         # MOV.W Rs, [Rd_ptr]
         self.emit(bytes([0xD3, (rd_ptr << 4) | rs]))
@@ -710,6 +789,21 @@ class RxAsm:
         assert 0 <= rs <= 15 and 0 <= rd_ptr <= 15
         assert 0 <= disp_bytes <= 510 and (disp_bytes % 2) == 0
         self.emit(bytes([0xD7, (rd_ptr << 4) | rs, disp_bytes // 2]))
+
+    def mov_b_ind(self, rs_ptr: int, rd: int):
+        # MOV.B [Rs_ptr], Rd (sign-extended 8 -> 32)
+        assert 0 <= rs_ptr <= 15 and 0 <= rd <= 15
+        self.emit(bytes([0xCC, (rs_ptr << 4) | rd]))
+
+    def mov_b_disp_ind(self, disp_bytes: int, rs_ptr: int, rd: int):
+        # MOV.B disp8[Rs_ptr], Rd (sign-extended 8 -> 32; disp 0..255)
+        assert 0 <= rs_ptr <= 15 and 0 <= rd <= 15 and 0 <= disp_bytes <= 255
+        self.emit(bytes([0xCD, (rs_ptr << 4) | rd, disp_bytes]))
+
+    def mov_b_reg(self, rs: int, rd: int):
+        # MOV.B Rs, Rd (sign-extended 8 -> 32)
+        assert 0 <= rs <= 15 and 0 <= rd <= 15
+        self.emit(bytes([0xCF, (rs << 4) | rd]))
 
     def movu_b_ind(self, rs_ptr: int, rd: int):
         # MOVU.B [Rs_ptr], Rd
@@ -757,9 +851,39 @@ class RxAsm:
         # OR Rs, Rd
         self.emit(bytes([0x57, (rs << 4) | rd]))
 
+    def and_reg(self, rs: int, rd: int):
+        # AND Rs, Rd
+        assert 0 <= rs <= 15 and 0 <= rd <= 15
+        self.emit(bytes([0x53, (rs << 4) | rd]))
+
+    def and_imm32(self, val: int, rd: int):
+        # AND #imm32, Rd
+        assert 0 <= rd <= 15
+        self.emit(bytes([0x74, 0x20 | rd]) + struct.pack("<I", val & 0xFFFFFFFF))
+
     def xor_reg(self, rs: int, rd: int):
         # XOR Rs, Rd
         self.emit(bytes([0xFC, 0x37, (rs << 4) | rd]))
+
+    def mul_reg(self, rs: int, rd: int):
+        # MUL Rs, Rd (Rd *= Rs, low 32 bits)
+        assert 0 <= rs <= 15 and 0 <= rd <= 15
+        self.emit(bytes([0x4F, (rs << 4) | rd]))
+
+    def div_reg(self, rs: int, rd: int):
+        # DIV Rs, Rd (signed Rd /= Rs)
+        assert 0 <= rs <= 15 and 0 <= rd <= 15
+        self.emit(bytes([0xFC, 0x23, (rs << 4) | rd]))
+
+    def divu_reg(self, rs: int, rd: int):
+        # DIVU Rs, Rd (unsigned Rd /= Rs)
+        assert 0 <= rs <= 15 and 0 <= rd <= 15
+        self.emit(bytes([0xFC, 0x27, (rs << 4) | rd]))
+
+    def btst_imm(self, bit: int, rd: int):
+        # BTST #imm5, Rd
+        assert 0 <= bit <= 31 and 0 <= rd <= 15
+        self.emit(bytes([0x7C | ((bit >> 4) & 1), ((bit & 0x0F) << 4) | rd]))
 
     def bset_ind(self, bit: int, rd_ptr: int):
         # BSET #imm3, [Rd_ptr].B -> F0 <rd_ptr:bit> (verified against CC-RX @ 0xFFEB014B)
@@ -802,6 +926,11 @@ class RxAsm:
     def add_imm4(self, val: int, rd: int):
         assert 0 <= val <= 15 and 0 <= rd <= 15
         self.emit(bytes([0x62, (val << 4) | rd]))
+
+    def add_imm32(self, val: int, rd: int):
+        # ADD #imm32, Rd, Rd
+        assert 0 <= rd <= 15
+        self.emit(bytes([0x70, (rd << 4) | rd]) + struct.pack("<I", val & 0xFFFFFFFF))
 
     def sub_imm4(self, val: int, rd: int):
         assert 0 <= val <= 15 and 0 <= rd <= 15
@@ -905,6 +1034,14 @@ class RxAsm:
         self.emit(bytes([0x2A, 0x05]))  # BGT.B +5
         self.bra_w(lbl)
 
+    def bleu_w(self, lbl: str):
+        self.emit(bytes([0x24, 0x05]))  # BGTU.B +5
+        self.bra_w(lbl)
+
+    def bgtu_w(self, lbl: str):
+        self.emit(bytes([0x25, 0x05]))  # BLEU.B +5
+        self.bra_w(lbl)
+
     def cstr(self, lbl: str, text: str):
         self.label(lbl)
         assert len(text) <= 21, f"LCD string too wide ({len(text)} chars): {text!r}"
@@ -953,13 +1090,14 @@ def build_overlay(
     enable_diag_overlay: bool = True,
     enable_diag_fault_hook: bool = True,
     enable_fast_reverse: bool = False,
+    enable_usb_sew_patterns: bool = True,
 ) -> tuple[bytes, dict[int, int], dict[str, int], dict[str, int]]:
     """
     Assemble unified Plan A (Re-Home + Auto-Rewind + Micro-Nudge + Unhomed Gates),
     optional Plan B (Tie-In Speed Cap), optional Candidate 7 (Corner-Pause),
     optional Candidate 5 (3-page Diagnostic LCD Overlay & Dual-Slot Fault Capture),
-    and optional Candidate 8 (Isolated K41 Fast Reverse) sequentially in a single pass
-    at 0xFFF90000+.
+    optional Candidate 8 (Isolated K41 Fast Reverse), and optional USB Sewing Patterns
+    sequentially in a single pass at 0xFFF90000+.
     """
     a = RxAsm(ADDR_OVERLAY_BASE)
 
@@ -968,6 +1106,19 @@ def build_overlay(
         a.mov_imm4(1, 2)         # R2 = color (1 = black)
         a.mov_uimm8(y, 3)        # R3 = y
         a.mov_uimm8(x, 4)        # R4 = x
+        a.bsr_abs(ADDR_LCD_TEXT)
+
+    def emit_lit_str(text: str):
+        for ch in text:
+            a.mov_b_imm_ind(ord(ch), 14)
+            a.add_imm4(1, 14)
+
+    def emit_buf_draw(y: int, x: int = 4):
+        a.mov_b_imm_ind(0, 14)
+        a.mov_reg(0, 1)
+        a.mov_imm4(1, 2)
+        a.mov_uimm8(y, 3)
+        a.mov_uimm8(x, 4)
         a.bsr_abs(ADDR_LCD_TEXT)
 
     def set_homing_err_bit(bit: int):
@@ -1654,6 +1805,27 @@ def build_overlay(
     a.add_sp(4)
     a.rts()
 
+    if enable_diag_overlay or enable_usb_sew_patterns:
+        # Redraw Sewing Settings (mode 4) via exact read-only sequence from 0xFFE95146..0xFFE95189
+        a.label("redraw_sew_settings")
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_LCD_CLEAR)
+        a.mov_uimm8(10, 3)
+        a.mov_imm4(2, 2)
+        a.mov_imm4(1, 1)
+        a.mov_reg(1, 4)
+        a.bsr_abs(ADDR_SEW_SET_HDR1)
+        a.sub_sp(4)
+        a.mov_b_imm_ind(1, 0)
+        a.mov_uimm8(0x80, 4)
+        a.mov_uimm8(0x0B, 3)
+        a.mov_imm4(0, 1)
+        a.mov_reg(1, 2)
+        a.bsr_abs(ADDR_SEW_SET_HDR2)
+        a.add_sp(4)
+        a.bsr_abs(ADDR_SEW_SET_LIST)
+        a.bra_w("flush_lcd")
+
     # =========================================================
     # Unhomed-Motion Key-Table Gate Trampolines (0 stack overhead)
     # Blocks Stitch +/-, Color +/-, Trace CW/CCW, Baste, D-pad
@@ -2086,24 +2258,7 @@ def build_overlay(
         a.bsr_abs(ADDR_BEEP_CLICK)
         a.cmp_uimm8(0, 6)
         a.bne_b("diag_exit_emb")
-        # Redraw Sewing Settings (mode 4) via exact read-only sequence from 0xFFE95146..0xFFE95189
-        a.mov_imm4(1, 1)
-        a.bsr_abs(ADDR_LCD_CLEAR)
-        a.mov_uimm8(10, 3)
-        a.mov_imm4(2, 2)
-        a.mov_imm4(1, 1)
-        a.mov_reg(1, 4)
-        a.bsr_abs(ADDR_SEW_SET_HDR1)
-        a.sub_sp(4)
-        a.mov_b_imm_ind(1, 0)
-        a.mov_uimm8(0x80, 4)
-        a.mov_uimm8(0x0B, 3)
-        a.mov_imm4(0, 1)
-        a.mov_reg(1, 2)
-        a.bsr_abs(ADDR_SEW_SET_HDR2)
-        a.add_sp(4)
-        a.bsr_abs(ADDR_SEW_SET_LIST)
-        a.bsr_lbl("flush_lcd")
+        a.bsr_lbl("redraw_sew_settings")
         a.bra_b("diag_done")
 
         a.label("diag_exit_emb")
@@ -2116,19 +2271,6 @@ def build_overlay(
         # -----------------------------------------------------
         # Helpers for Candidate 5: live signature, hex format, Page 1 & Fault Slot renderers
         # -----------------------------------------------------
-        def emit_lit_str(text: str):
-            for ch in text:
-                a.mov_b_imm_ind(ord(ch), 14)
-                a.add_imm4(1, 14)
-
-        def emit_buf_draw(y: int, x: int = 4):
-            a.mov_b_imm_ind(0, 14)
-            a.mov_reg(0, 1)
-            a.mov_imm4(1, 2)
-            a.mov_uimm8(y, 3)
-            a.mov_uimm8(x, 4)
-            a.bsr_abs(ADDR_LCD_TEXT)
-
         a.label("diag_sensor_sig")
         a.mov_imm4(0, 1)
         for addr, width in (
@@ -2352,6 +2494,1273 @@ def build_overlay(
         a.bra_abs(ADDR_HOOK_KEYSCAN_RET)
 
     # =========================================================
+    # USB-to-RAM Custom Sewing Pattern Loader (--usb-sew-patterns)
+    # =========================================================
+    usb_sew_enter_addr = 0
+    usb_sew_load_hook_addr = 0
+    usb_sew_slew_hook_addr = 0
+    if enable_usb_sew_patterns:
+        # -----------------------------------------------------
+        # Hook 1 trampoline (0xFFE764B1 svc_ffe764b1): preserves R1..R13 & [SP]
+        # Restores DAT_0001c74c[182] = 0xFFE071B9 if any stock stitch != 150 selected
+        # -----------------------------------------------------
+        usb_sew_load_hook_addr = a.pc()
+        a.label("usb_sew_load_hook")
+        a.mov_imm32(ADDR_SEWPAT_MAGIC, 14)
+        a.mov_l_ind(14, 15)
+        a.cmp_imm32(SEWPAT_MAGIC, 15)
+        a.bne_b("usl_displaced")
+        a.movu_b_disp_ind(6, 14, 15)              # R15 = active_idx (+6)
+        a.cmp_uimm8(0xFF, 15)
+        a.beq_b("usl_displaced")
+        a.movu_w_reg(1, 15)
+        a.cmp_uimm8(SEW_CUSTOM_SLOT_NUM, 15)      # slot 150?
+        a.beq_b("usl_displaced")
+        a.mov_uimm8(0xFF, 15)
+        a.mov_b_to_disp_ind(15, 6, 14)            # active_idx = 0xFF
+        a.mov_imm32(ADDR_STITCH_PTR_150, 14)
+        a.mov_l_imm32_ind(STOCK_STITCH_150_PTR, 14)
+        a.label("usl_displaced")
+        a.sub_sp(8)                               # displaced SUB #8, SP
+        a.emit(bytes([0x90, 0x89]))               # displaced MOV.W R1, 6[SP]
+        a.bra_abs(ADDR_SEW_LOAD_RET)
+
+        # -----------------------------------------------------
+        # Hook 2 trampoline (0xFFE7C71C svc_ffe7c71c): SLEIGH-verified merge @ 0xFFE7C7C5
+        # Applies wrap-aware slew speed limits when internal ID == 182 and custom active
+        # -----------------------------------------------------
+        usb_sew_slew_hook_addr = a.pc()
+        a.label("usb_sew_slew_hook")
+        a.sub_sp(12)                              # displaced SUB #0xc, SP
+        a.emit(bytes([0x91, 0x09]))               # displaced MOV.W R1, 0xa[SP]
+        a.movu_w_reg(1, 15)
+        a.cmp_uimm8(SEW_CUSTOM_INTERNAL_ID, 15)   # 182 (0xB6)
+        a.bne_b("uss_stock")
+        a.mov_imm32(ADDR_SEWPAT_MAGIC, 14)
+        a.mov_l_ind(14, 15)
+        a.cmp_imm32(SEWPAT_MAGIC, 15)
+        a.bne_b("uss_stock")
+        a.movu_b_disp_ind(6, 14, 15)              # active_idx
+        a.cmp_uimm8(0xFF, 15)
+        a.beq_b("uss_stock")
+        a.movu_b_disp_ind(8, 14, 15)              # active_slew_bight (0..56) -> 6[SP]
+        a.mov_b_to_disp_ind(15, 6, 0)
+        a.movu_b_disp_ind(9, 14, 15)              # active_slew_feed (0..100) -> 5[SP]
+        a.mov_b_to_disp_ind(15, 5, 0)
+        a.bra_abs(ADDR_SEW_SLEW_MERGE)
+        a.label("uss_stock")
+        a.bra_abs(ADDR_SEW_SLEW_RET_NORM)
+
+        # -----------------------------------------------------
+        # Helper: usb_sew_pump_once() -> exact emb_ui_ffeafb1e USB host task sequence
+        # -----------------------------------------------------
+        a.label("usb_sew_pump_once")
+        a.bsr_abs(ADDR_USB_TASK_SYS_FS)           # sys_fs_ffe8fc1d()
+        a.bsr_abs(ADDR_USB_CHECK_INIT)            # usb_drv_ffebfa9c()
+        a.cmp_uimm8(1, 1)
+        a.bne_b("us_pump_alt")
+        a.bsr_abs(ADDR_USB_TASK_MSC)              # usb_drv_ffec7ffc()
+        a.bsr_abs(ADDR_USB_TASK_APP)              # usb_drv_ffeb70f7()
+        a.rts()
+        a.label("us_pump_alt")
+        a.mov_imm4(0, 1)
+        a.bsr_abs(ADDR_USB_ALT_IDLE)              # usb_drv_ffeba02f(0)
+        a.rts()
+
+        # -----------------------------------------------------
+        # Helper: usb_sew_gate_idle() -> R1 = 1 iff motor completely stopped & Needle TDC UP
+        # -----------------------------------------------------
+        a.label("usb_sew_gate_idle")
+        a.bsr_abs(ADDR_CHECK_MODE_READY)
+        a.cmp_uimm8(1, 1)
+        a.bne_b("usg_fail")
+        a.mov_imm32(ADDR_SEW_FLAGS_1EF0, 14)
+        a.btst_ind(3, 14)
+        a.bne_b("usg_fail")
+        a.mov_imm32(ADDR_SEW_ACT_TIER, 14)
+        a.movu_b_ind(14, 15)
+        a.cmp_uimm8(0, 15)
+        a.bne_b("usg_fail")
+        a.mov_imm32(ADDR_SEW_FLAGS_1ED9, 14)
+        a.movu_b_ind(14, 15)
+        a.and_simm8(0x03, 15)
+        a.cmp_uimm8(0, 15)
+        a.bne_b("usg_fail")
+        a.mov_imm32(ADDR_PORTD_PIDR, 14)
+        a.btst_ind(6, 14)
+        a.beq_b("usg_fail")
+        a.mov_imm4(1, 1)
+        a.rts()
+        a.label("usg_fail")
+        a.mov_imm4(0, 1)
+        a.rts()
+
+        # -----------------------------------------------------
+        # Helper: usb_sew_crc32(ptr=R1, len=R2) -> R1 = IEEE 802.3 CRC32
+        # Preserves R6..R13; uses R1..R5, R14, R15.
+        # -----------------------------------------------------
+        a.label("usb_sew_crc32")
+        a.mov_imm32(0xFFFFFFFF, 3)                # R3 = crc = ~0
+        a.mov_imm32(CRC32_POLY_REV, 15)           # R15 = 0xEDB88320
+        a.label("crc_byte_loop")
+        a.cmp_uimm8(0, 2)
+        a.beq_b("crc_done")
+        a.movu_b_ind(1, 4)
+        a.xor_reg(4, 3)
+        a.add_imm4(1, 1)
+        a.sub_imm4(1, 2)
+        a.mov_imm4(8, 5)
+        a.label("crc_bit_loop")
+        a.mov_reg(3, 14)
+        a.and_simm8(1, 14)
+        a.shlr_imm(1, 3)
+        a.cmp_uimm8(0, 14)
+        a.beq_b("crc_no_poly")
+        a.xor_reg(15, 3)
+        a.label("crc_no_poly")
+        a.sub_imm4(1, 5)
+        a.bne_b("crc_bit_loop")
+        a.bra_b("crc_byte_loop")
+        a.label("crc_done")
+        a.mov_imm32(0xFFFFFFFF, 14)
+        a.xor_reg(14, 3)
+        a.mov_reg(3, 1)
+        a.rts()
+
+        # -----------------------------------------------------
+        # Helper: usb_sew_scale_bight(b_rel=R1, wmax=R2) -> R1
+        # Bit-identical to sew_ui_ffe84566 integer scaling with W_base = 28.
+        # Preserves R6..R13.
+        # -----------------------------------------------------
+        a.label("usb_sew_scale_bight")
+        a.mov_imm32(1000, 3)
+        a.mul_reg(3, 2)                           # R2 = wmax * 1000
+        a.mov_uimm8(28, 4)
+        a.divu_reg(4, 2)                          # R2 = (wmax * 1000) // 28
+        a.mul_reg(2, 1)                           # R1 = prod = b_rel * ratio (signed)
+        a.mov_imm4(0, 5)                          # R5 = neg flag
+        a.cmp_uimm8(0, 1)
+        a.bge_b("usb_sc_pos")
+        a.neg_reg(1, 1)
+        a.mov_imm4(1, 5)
+        a.label("usb_sc_pos")
+        a.mov_reg(1, 2)                           # R2 = aprod
+        a.divu_reg(3, 1)                          # R1 = q = aprod // 1000
+        a.mov_reg(1, 4)
+        a.mul_reg(3, 4)                           # R4 = q * 1000
+        a.sub_reg(4, 2)                           # R2 = rem = aprod % 1000
+        a.mov_imm32(500, 14)
+        a.cmp_reg(14, 2)                          # cmp R2 - 500
+        a.blt_b("usb_sc_no_rnd")
+        a.add_imm4(1, 1)
+        a.label("usb_sc_no_rnd")
+        a.cmp_uimm8(0, 5)
+        a.beq_b("usb_sc_ret")
+        a.neg_reg(1, 1)
+        a.label("usb_sc_ret")
+        a.rts()
+
+        # -----------------------------------------------------
+        # Helper: usb_sew_validate_staging(br=R1) -> R1 (0=OK, 2..5=error)
+        # Validates SEWMOD.BIN at SEWPAT_STAGING_BUF (0x00003000) before SRAM copy.
+        # Stack frame (52 bytes):
+        #   0x00[SP]: cur_idx      0x14[SP]: W_max        0x28[SP]: df0
+        #   0x04[SP]: count        0x18[SP]: anchor_ref   0x2C[SP]: prev_df
+        #   0x08[SP]: dir_ptr      0x1C[SP]: minB         0x30[SP]: total_bytes
+        #   0x0C[SP]: rec_ptr      0x20[SP]: maxB
+        #   0x10[SP]: N (u32)      0x24[SP]: db0
+        # -----------------------------------------------------
+        a.label("usb_sew_validate_staging")
+        a.pushm(6, 13)
+        a.add_simm8_sp(-56)
+        a.mov_imm32(SEWPAT_STAGING_BUF, 6)        # R6 = staging base
+        a.mov_reg(1, 7)                           # R7 = bytes read
+
+        # Header checks (magic, version, count, flags, total_bytes == br)
+        a.mov_l_ind(6, 1)
+        a.cmp_imm32(SEWPAT_MAGIC, 1)
+        a.bne_w("usb_val_err3")
+        a.movu_b_disp_ind(4, 6, 1)
+        a.cmp_uimm8(SEWPAT_VERSION, 1)
+        a.bne_w("usb_val_err3")
+        a.movu_b_disp_ind(5, 6, 8)                # R8 = count
+        a.cmp_uimm8(1, 8)
+        a.blt_w("usb_val_err3")
+        a.cmp_uimm8(SEWPAT_MAX_PATTERNS, 8)
+        a.bgt_w("usb_val_err3")
+        a.movu_w_disp_ind(6, 6, 1)                # flags == 0
+        a.cmp_uimm8(0, 1)
+        a.bne_w("usb_val_err3")
+        a.mov_l_disp_ind(8, 6, 9)                 # R9 = total_bytes
+        a.cmp_reg(9, 7)                           # br == total_bytes
+        a.bne_w("usb_val_err2")
+        a.mov_imm32(SEWPAT_BANK_MAX_BYTES, 14)
+        a.cmp_reg(14, 9)
+        a.bgtu_w("usb_val_err2")                  # total_bytes > 6032 -> err2
+        a.mov_reg(8, 1)
+        a.mov_uimm8(24, 14)
+        a.mul_reg(14, 1)
+        a.add_imm4(15, 1)
+        a.add_imm4(1, 1)                          # 16 + 24*count
+        a.cmp_reg(1, 9)
+        a.blt_w("usb_val_err2")
+
+        # CRC32 verify with crc slot zeroed transiently
+        a.mov_l_disp_ind(12, 6, 10)               # R10 = expected CRC
+        a.mov_imm4(0, 14)
+        a.mov_l_to_disp_ind(14, 12, 6)
+        a.mov_reg(6, 1)
+        a.mov_reg(9, 2)
+        a.bsr_lbl("usb_sew_crc32")
+        a.mov_l_to_disp_ind(10, 12, 6)            # restore CRC in staging
+        a.cmp_reg(10, 1)
+        a.bne_w("usb_val_err4")
+
+        # Store count, total_bytes, init cur_idx = 0
+        a.mov_l_to_disp_ind(8, 0x04, 0)           # count
+        a.mov_l_to_disp_ind(9, 0x30, 0)           # total_bytes
+        a.mov_imm4(0, 14)
+        a.mov_l_to_disp_ind(14, 0x00, 0)          # cur_idx = 0
+
+        a.label("uv_pat_loop")
+        a.mov_l_disp_ind(0x00, 0, 1)              # R1 = cur_idx
+        a.mov_l_disp_ind(0x04, 0, 2)              # R2 = count
+        a.cmp_reg(2, 1)
+        a.bge_w("uv_all_ok")
+
+        # dir_ptr = R6 + 16 + cur_idx * 24 -> R7
+        a.mov_uimm8(24, 14)
+        a.mul_reg(14, 1)
+        a.mov_reg(6, 7)
+        a.add_imm4(15, 7)
+        a.add_imm4(1, 7)
+        a.add_reg(1, 7)
+        a.mov_l_to_disp_ind(7, 0x08, 0)
+
+        # Validate dir entry metadata + name ASCII
+        a.movu_b_disp_ind(23, 7, 1)               # reserved == 0
+        a.cmp_uimm8(0, 1)
+        a.bne_w("usb_val_err5")
+        a.movu_b_disp_ind(22, 7, 1)               # (flags & 0xFC) == 0
+        a.and_simm8(0xFC, 1)
+        a.cmp_uimm8(0, 1)
+        a.bne_w("usb_val_err5")
+
+        # Check dir[0..11]: >=1 printable ASCII, NUL terminated
+        a.mov_imm4(0, 2)                          # seen_nul
+        a.mov_imm4(0, 3)                          # len before NUL
+        a.mov_reg(7, 14)
+        a.mov_imm4(12, 4)
+        a.label("uv_name_chk")
+        a.movu_b_ind(14, 5)
+        a.cmp_uimm8(0, 5)
+        a.bne_b("uv_name_nz")
+        a.mov_imm4(1, 2)
+        a.bra_b("uv_name_next")
+        a.label("uv_name_nz")
+        a.cmp_uimm8(0, 2)
+        a.bne_w("usb_val_err5")                   # non-zero after NUL -> err5
+        a.cmp_uimm8(0x20, 5)
+        a.blt_w("usb_val_err5")
+        a.cmp_uimm8(0x7E, 5)
+        a.bgt_w("usb_val_err5")
+        a.add_imm4(1, 3)
+        a.label("uv_name_next")
+        a.add_imm4(1, 14)
+        a.sub_imm4(1, 4)
+        a.bne_b("uv_name_chk")
+        a.cmp_uimm8(0, 2)
+        a.beq_w("usb_val_err5")                   # no NUL terminator
+        a.cmp_uimm8(0, 3)
+        a.beq_w("usb_val_err5")                   # empty name
+
+        # Offsets & N checks
+        a.movu_w_disp_ind(16, 7, 8)               # R8 = N
+        a.cmp_uimm8(1, 8)
+        a.blt_w("usb_val_err5")
+        a.cmp_uimm8(SEWPAT_MAX_STITCHES, 8)
+        a.bgtu_w("usb_val_err5")
+        a.mov_l_to_disp_ind(8, 0x10, 0)
+
+        a.movu_w_disp_ind(12, 7, 9)               # R9 = data_offset
+        a.mov_l_disp_ind(0x04, 0, 1)
+        a.mov_uimm8(24, 14)
+        a.mul_reg(14, 1)
+        a.add_imm4(15, 1)
+        a.add_imm4(1, 1)                          # min_off = 16 + 24*count
+        a.cmp_reg(1, 9)
+        a.blt_w("usb_val_err5")
+        a.movu_w_disp_ind(14, 7, 10)              # R10 = data_len
+        a.mov_reg(8, 1)
+        a.shll_imm(1, 1)
+        a.add_imm4(11, 1)
+        a.add_imm4(11, 1)                         # 22 + 2*N
+        a.cmp_reg(1, 10)
+        a.bne_w("usb_val_err5")
+        a.mov_reg(9, 1)
+        a.add_reg(10, 1)
+        a.mov_l_disp_ind(0x30, 0, 2)              # total_bytes
+        a.cmp_reg(2, 1)
+        a.bgtu_w("usb_val_err5")
+
+        # rec_ptr = R6 + data_offset -> R9
+        a.add_reg(6, 9)
+        a.mov_l_to_disp_ind(9, 0x0C, 0)
+
+        # Validate 22-byte native header @ R9
+        a.movu_b_disp_ind(0, 9, 1)
+        a.cmp_uimm8(0, 1)
+        a.bne_w("usb_val_err5")
+        a.movu_b_disp_ind(1, 9, 1)
+        a.cmp_uimm8(1, 1)
+        a.bne_w("usb_val_err5")
+        a.movu_b_disp_ind(2, 9, 1)
+        a.cmp_uimm8(2, 1)
+        a.bne_w("usb_val_err5")
+        a.movu_b_disp_ind(8, 9, 1)                # de1 == 0x15
+        a.cmp_uimm8(0x15, 1)
+        a.bne_w("usb_val_err5")
+        a.movu_b_disp_ind(17, 9, 1)               # de3 == 1
+        a.cmp_uimm8(1, 1)
+        a.bne_w("usb_val_err5")
+        a.movu_b_disp_ind(20, 9, 1)               # de4 == 0
+        a.cmp_uimm8(0, 1)
+        a.bne_w("usb_val_err5")
+        a.movu_b_disp_ind(21, 9, 1)               # de5 == 0
+        a.cmp_uimm8(0, 1)
+        a.bne_w("usb_val_err5")
+
+        # u16_be(rec+14) == 0x7D0B (df0=1000, dd9=11)
+        a.movu_b_disp_ind(14, 9, 1)
+        a.shll_imm(8, 1)
+        a.movu_b_disp_ind(15, 9, 2)
+        a.or_reg(2, 1)
+        a.cmp_imm32(0x7D0B, 1)
+        a.bne_w("usb_val_err5")
+
+        # u16_be(rec+18) == 2*N + 2
+        a.movu_b_disp_ind(18, 9, 1)
+        a.shll_imm(8, 1)
+        a.movu_b_disp_ind(19, 9, 2)
+        a.or_reg(2, 1)
+        a.mov_reg(8, 2)
+        a.shll_imm(1, 2)
+        a.add_imm4(2, 2)
+        a.cmp_reg(2, 1)
+        a.bne_w("usb_val_err5")
+
+        # rec[16]: (b & 7) in {0, 2}; tens_idx = b >> 3 <= 8 and != 7
+        a.movu_b_disp_ind(16, 9, 1)
+        a.mov_reg(1, 2)
+        a.and_simm8(0x07, 2)
+        a.cmp_uimm8(0, 2)
+        a.beq_b("uv_b16_lo_ok")
+        a.cmp_uimm8(2, 2)
+        a.bne_w("usb_val_err5")
+        a.label("uv_b16_lo_ok")
+        a.shlr_imm(3, 1)
+        a.cmp_uimm8(7, 1)
+        a.beq_w("usb_val_err5")
+        a.cmp_uimm8(8, 1)
+        a.bgt_w("usb_val_err5")
+
+        # u16_be(rec+3) -> da7_lo, L_def (R10), W_def (R11)
+        a.movu_b_disp_ind(3, 9, 1)
+        a.shll_imm(8, 1)
+        a.movu_b_disp_ind(4, 9, 2)
+        a.or_reg(2, 1)
+        a.mov_reg(1, 11)
+        a.and_simm8(0x7F, 11)                     # W_def <= 28
+        a.cmp_uimm8(28, 11)
+        a.bgt_w("usb_val_err5")
+        a.mov_reg(1, 10)
+        a.shlr_imm(7, 10)
+        a.and_simm8(0x3F, 10)                     # L_def <= 50
+        a.cmp_uimm8(50, 10)
+        a.bgt_w("usb_val_err5")
+        a.shlr_imm(13, 1)                         # da7_lo in {0, 4, 6}
+        a.cmp_uimm8(0, 1)
+        a.beq_b("uv_da7_ok")
+        a.cmp_uimm8(4, 1)
+        a.beq_b("uv_da7_ok")
+        a.cmp_uimm8(6, 1)
+        a.bne_w("usb_val_err5")
+        a.label("uv_da7_ok")
+
+        # u24_be(rec+5..7): L_min, L_max, L_base==50, L_thresh==0
+        a.movu_b_disp_ind(5, 9, 1)
+        a.shll_imm(15, 1)
+        a.shll_imm(1, 1)
+        a.movu_b_disp_ind(6, 9, 2)
+        a.shll_imm(8, 2)
+        a.or_reg(2, 1)
+        a.movu_b_disp_ind(7, 9, 2)
+        a.or_reg(2, 1)
+        a.mov_reg(1, 2)
+        a.and_simm8(0x3F, 2)                      # L_thresh == 0
+        a.cmp_uimm8(0, 2)
+        a.bne_w("usb_val_err5")
+        a.shlr_imm(6, 1)
+        a.mov_reg(1, 2)
+        a.and_simm8(0x3F, 2)                      # L_base == 50
+        a.cmp_uimm8(50, 2)
+        a.bne_w("usb_val_err5")
+        a.shlr_imm(6, 1)
+        a.mov_reg(1, 2)
+        a.and_simm8(0x3F, 2)                      # L_max
+        a.shlr_imm(6, 1)
+        a.and_simm8(0x3F, 1)                      # L_min
+        a.cmp_reg(10, 1)                          # L_min <= L_def
+        a.bgt_w("usb_val_err5")
+        a.cmp_reg(2, 10)                          # L_def <= L_max
+        a.bgt_w("usb_val_err5")
+        a.cmp_uimm8(50, 2)                        # L_max <= 50
+        a.bgt_w("usb_val_err5")
+
+        # u32_be(rec+9..12): W_min, W_max, W_base==28, W_step==2, anchor<=2, da9<=3, bit0==0
+        a.movu_b_disp_ind(9, 9, 1)
+        a.shll_imm(8, 1)
+        a.movu_b_disp_ind(10, 9, 2)
+        a.or_reg(2, 1)
+        a.shll_imm(8, 1)
+        a.movu_b_disp_ind(11, 9, 2)
+        a.or_reg(2, 1)
+        a.shll_imm(8, 1)
+        a.movu_b_disp_ind(12, 9, 2)
+        a.or_reg(2, 1)
+
+        a.mov_reg(1, 2)
+        a.and_simm8(0x11, 2)                      # bit 0 == 0, bit 4 == 0
+        a.cmp_uimm8(0, 2)
+        a.bne_w("usb_val_err5")
+        a.shlr_imm(1, 1)
+        a.mov_reg(1, 2)
+        a.and_simm8(0x07, 2)                      # R2 = da9 (0..3)
+        a.cmp_uimm8(3, 2)
+        a.bgt_w("usb_val_err5")
+        a.shlr_imm(4, 1)
+        a.mov_reg(1, 3)
+        a.and_simm8(0x03, 3)                      # R3 = anchor (0..2)
+        a.cmp_uimm8(2, 3)
+        a.bgt_w("usb_val_err5")
+        a.shlr_imm(2, 1)
+        a.mov_reg(1, 4)
+        a.and_simm8(0x0F, 4)                      # W_step == 2
+        a.cmp_uimm8(2, 4)
+        a.bne_w("usb_val_err5")
+        a.shlr_imm(4, 1)
+        a.mov_reg(1, 4)
+        a.and_simm8(0x7F, 4)                      # W_base == 28
+        a.cmp_uimm8(28, 4)
+        a.bne_w("usb_val_err5")
+        a.shlr_imm(7, 1)
+        a.mov_reg(1, 4)
+        a.and_simm8(0x7F, 4)                      # R4 = W_max
+        a.shlr_imm(7, 1)
+        a.and_simm8(0x7F, 1)                      # R1 = W_min
+        a.cmp_reg(11, 1)                          # W_min <= W_def
+        a.bgt_w("usb_val_err5")
+        a.cmp_reg(4, 11)                          # W_def <= W_max
+        a.bgt_w("usb_val_err5")
+        a.cmp_uimm8(28, 4)                        # W_max <= 28
+        a.bgt_w("usb_val_err5")
+
+        # Save W_max -> 0x14[SP], anchor_ref (mode 0..2 temporarily) -> 0x18[SP], dir_da9 -> check
+        a.mov_l_to_disp_ind(4, 0x14, 0)
+        a.mov_l_to_disp_ind(3, 0x18, 0)
+        a.movu_b_disp_ind(22, 7, 14)              # dir[22] bit 0 must match da9 bit 0
+        a.xor_reg(2, 14)
+        a.and_simm8(1, 14)
+        a.cmp_uimm8(0, 14)
+        a.bne_w("usb_val_err5")
+
+        # startB = s8(rec[13]) in [-28, 28]
+        a.mov_b_disp_ind(13, 9, 10)               # R10 = curB = startB
+        a.cmp_simm8(-28, 10)
+        a.blt_w("usb_val_err5")
+        a.cmp_simm8(28, 10)
+        a.bgt_w("usb_val_err5")
+        a.mov_l_to_disp_ind(10, 0x1C, 0)          # minB = startB
+        a.mov_l_to_disp_ind(10, 0x20, 0)          # maxB = startB
+
+        # Walk N stitch records (k=0..N-1) @ rec+22
+        # R11 = max_bight_jump, R12 = max_feed_swing, R13 = ptr = rec + 22
+        a.mov_imm4(0, 11)
+        a.mov_imm4(0, 12)
+        a.mov_reg(9, 13)
+        a.add_imm4(11, 13)
+        a.add_imm4(11, 13)
+        a.mov_imm4(0, 3)                          # R3 = k = 0
+        # Save da9 & R2 before loop -> use 0x28..0x2C on stack; store da9 in 0x18? Wait use upper slot?
+        # Wait: let's store da9 in dir-check later or push? Wait we already verified dir[22] & 1 == da9 & 1!
+        # Let's keep k in R3, N in R8, ptr in R13, curB in R10, maxBjump in R11, maxFswing in R12.
+        a.label("uv_st_loop")
+        a.mov_b_disp_ind(0, 13, 4)                # R4 = db (s8)
+        a.mov_b_disp_ind(1, 13, 5)                # R5 = df (s8)
+        a.cmp_simm8(-128, 4)                      # forbid 0x80 control escape!
+        a.beq_w("usb_val_err5")
+        a.cmp_simm8(-56, 4)
+        a.blt_w("usb_val_err5")
+        a.cmp_simm8(56, 4)
+        a.bgt_w("usb_val_err5")
+        a.cmp_simm8(-50, 5)
+        a.blt_w("usb_val_err5")
+        a.cmp_simm8(50, 5)
+        a.bgt_w("usb_val_err5")
+
+        a.add_reg(4, 10)                          # curB += db
+        a.cmp_simm8(-28, 10)
+        a.blt_w("usb_val_err5")
+        a.cmp_simm8(28, 10)
+        a.bgt_w("usb_val_err5")
+
+        # Update minB / maxB
+        a.mov_l_disp_ind(0x1C, 0, 14)
+        a.cmp_reg(14, 10)
+        a.bge_b("uv_not_minb")
+        a.mov_l_to_disp_ind(10, 0x1C, 0)
+        a.label("uv_not_minb")
+        a.mov_l_disp_ind(0x20, 0, 14)
+        a.cmp_reg(14, 10)
+        a.ble_b("uv_not_maxb")
+        a.mov_l_to_disp_ind(10, 0x20, 0)
+        a.label("uv_not_maxb")
+
+        # max_bight_jump = max(max_bight_jump, |db|)
+        a.mov_reg(4, 1)
+        a.cmp_uimm8(0, 1)
+        a.bge_b("uv_abs_db")
+        a.neg_reg(1, 1)
+        a.label("uv_abs_db")
+        a.cmp_reg(11, 1)
+        a.ble_b("uv_not_bj")
+        a.mov_reg(1, 11)
+        a.label("uv_not_bj")
+
+        # k == 0 -> save db0, df0; else feed swing |df - prev_df|
+        a.cmp_uimm8(0, 3)
+        a.bne_b("uv_k_gt0")
+        a.mov_l_to_disp_ind(4, 0x24, 0)           # db0
+        a.mov_l_to_disp_ind(5, 0x28, 0)           # df0
+        a.bra_b("uv_st_next")
+        a.label("uv_k_gt0")
+        a.mov_l_disp_ind(0x2C, 0, 1)              # prev_df
+        a.mov_reg(5, 2)
+        a.sub_reg(1, 2)                           # df - prev_df
+        a.cmp_uimm8(0, 2)
+        a.bge_b("uv_abs_df")
+        a.neg_reg(2, 2)
+        a.label("uv_abs_df")
+        a.cmp_reg(12, 2)
+        a.ble_b("uv_st_next")
+        a.mov_reg(2, 12)
+        a.label("uv_st_next")
+        a.mov_l_to_disp_ind(5, 0x2C, 0)           # prev_df = df
+        a.add_imm4(2, 13)
+        a.add_imm4(1, 3)
+        a.cmp_reg(8, 3)
+        a.blt_w("uv_st_loop")
+
+        # After loop: R4 = last db, R5 = last df, R10 = end curB, R11 = max_bj, R12 = max_fs
+        a.mov_l_disp_ind(0x0C, 0, 9)              # restore R9 = rec_ptr
+        a.mov_b_disp_ind(13, 9, 1)                # R1 = startB
+        a.movu_b_disp_ind(22, 7, 14)              # dir[22] bit 0 == single_motif_stop
+        a.and_simm8(1, 14)
+        a.cmp_uimm8(0, 14)
+        a.bne_b("uv_slew_clamped")
+
+        # Repeating motif (da9 & 1 == 0): curB must equal startB!
+        a.cmp_reg(1, 10)
+        a.bne_w("usb_val_err5")
+        # Wrap feed swing |df0 - df_{N-1}|
+        a.mov_l_disp_ind(0x28, 0, 2)
+        a.sub_reg(5, 2)
+        a.cmp_uimm8(0, 2)
+        a.bge_b("uv_abs_wdf")
+        a.neg_reg(2, 2)
+        a.label("uv_abs_wdf")
+        a.cmp_reg(12, 2)
+        a.ble_b("uv_wrap_b")
+        a.mov_reg(2, 12)
+        a.label("uv_wrap_b")
+        # Wrap bight jump |db0 - db_{N-1}|
+        a.mov_l_disp_ind(0x24, 0, 2)
+        a.sub_reg(4, 2)
+        a.cmp_uimm8(0, 2)
+        a.bge_b("uv_abs_wdb")
+        a.neg_reg(2, 2)
+        a.label("uv_abs_wdb")
+        a.cmp_reg(11, 2)
+        a.ble_b("uv_slew_clamped")
+        a.mov_reg(2, 11)
+
+        a.label("uv_slew_clamped")
+        a.cmp_uimm8(56, 11)
+        a.ble_b("uv_bj_cap_ok")
+        a.mov_uimm8(56, 11)
+        a.label("uv_bj_cap_ok")
+        a.cmp_uimm8(100, 12)
+        a.ble_b("uv_fs_cap_ok")
+        a.mov_uimm8(100, 12)
+        a.label("uv_fs_cap_ok")
+        a.movu_b_disp_ind(20, 7, 1)               # dir[20] == slew_b
+        a.cmp_reg(11, 1)
+        a.bne_w("usb_val_err5")
+        a.movu_b_disp_ind(21, 7, 1)               # dir[21] == slew_f
+        a.cmp_reg(12, 1)
+        a.bne_w("usb_val_err5")
+
+        # Resolve anchor_ref from 0x18[SP] (0->0, 1->minB, 2->maxB), store back in 0x18[SP]
+        a.mov_l_disp_ind(0x18, 0, 1)
+        a.mov_imm4(0, 14)
+        a.cmp_uimm8(0, 1)
+        a.beq_b("uv_anc_set")
+        a.mov_l_disp_ind(0x1C, 0, 14)
+        a.cmp_uimm8(1, 1)
+        a.beq_b("uv_anc_set")
+        a.mov_l_disp_ind(0x20, 0, 14)
+        a.label("uv_anc_set")
+        a.mov_l_to_disp_ind(14, 0x18, 0)          # 0x18[SP] = anchor_ref
+
+        # Second pass: compute comp_max_abs at W_max (checking startB + k=0..N-1)
+        a.mov_b_disp_ind(13, 9, 10)               # R10 = curB = startB
+        a.mov_reg(10, 1)
+        a.sub_reg(14, 1)
+        a.mov_l_disp_ind(0x14, 0, 2)
+        a.bsr_lbl("usb_sew_scale_bight")
+        a.mov_l_disp_ind(0x18, 0, 14)
+        a.add_reg(14, 1)                          # scaled startB
+        a.cmp_simm8(-28, 1)
+        a.blt_w("usb_val_err5")
+        a.cmp_simm8(28, 1)
+        a.bgt_w("usb_val_err5")
+        a.cmp_uimm8(0, 1)
+        a.bge_b("uv_sb_abs")
+        a.neg_reg(1, 1)
+        a.label("uv_sb_abs")
+        a.mov_reg(1, 11)                          # R11 = comp_max_abs
+        a.mov_reg(9, 13)
+        a.add_imm4(11, 13)
+        a.add_imm4(11, 13)
+        a.mov_reg(8, 12)                          # R12 = remaining N
+        a.label("uv_sc_loop")
+        a.mov_b_ind(13, 4)
+        a.add_reg(4, 10)                          # curB += db
+        a.mov_l_disp_ind(0x18, 0, 14)
+        a.mov_reg(10, 1)
+        a.sub_reg(14, 1)
+        a.mov_l_disp_ind(0x14, 0, 2)
+        a.bsr_lbl("usb_sew_scale_bight")
+        a.mov_l_disp_ind(0x18, 0, 14)
+        a.add_reg(14, 1)
+        a.cmp_simm8(-28, 1)
+        a.blt_w("usb_val_err5")
+        a.cmp_simm8(28, 1)
+        a.bgt_w("usb_val_err5")
+        a.cmp_uimm8(0, 1)
+        a.bge_b("uv_sc_abs")
+        a.neg_reg(1, 1)
+        a.label("uv_sc_abs")
+        a.cmp_reg(11, 1)
+        a.ble_b("uv_sc_next")
+        a.mov_reg(1, 11)
+        a.label("uv_sc_next")
+        a.add_imm4(2, 13)
+        a.sub_imm4(1, 12)
+        a.bne_b("uv_sc_loop")
+
+        # Verify dir[18] == comp_max_abs, straight_plate bit, and dir[19] max_twin_mm10
+        a.movu_b_disp_ind(18, 7, 1)
+        a.cmp_reg(11, 1)
+        a.bne_w("usb_val_err5")
+        a.mov_imm4(0, 2)                          # expected straight_plate_ok bit (2 if comp_max_abs==0)
+        a.cmp_uimm8(0, 11)
+        a.bne_b("uv_sp_nz")
+        a.mov_imm4(2, 2)
+        a.label("uv_sp_nz")
+        a.movu_b_disp_ind(22, 7, 1)
+        a.and_simm8(2, 1)
+        a.cmp_reg(2, 1)
+        a.bne_w("usb_val_err5")
+
+        # Expected max_twin_mm10 from comp_max_abs
+        a.mov_imm4(0, 2)
+        a.cmp_uimm8(4, 11)
+        a.bgt_b("uv_tn_12")
+        a.mov_uimm8(60, 2)
+        a.bra_b("uv_tn_chk")
+        a.label("uv_tn_12")
+        a.cmp_uimm8(12, 11)
+        a.bgt_b("uv_tn_16")
+        a.mov_uimm8(40, 2)
+        a.bra_b("uv_tn_chk")
+        a.label("uv_tn_16")
+        a.cmp_uimm8(16, 11)
+        a.bgt_b("uv_tn_18")
+        a.mov_uimm8(30, 2)
+        a.bra_b("uv_tn_chk")
+        a.label("uv_tn_18")
+        a.cmp_uimm8(18, 11)
+        a.bgt_b("uv_tn_20")
+        a.mov_uimm8(25, 2)
+        a.bra_b("uv_tn_chk")
+        a.label("uv_tn_20")
+        a.cmp_uimm8(20, 11)
+        a.bgt_b("uv_tn_21")
+        a.mov_uimm8(20, 2)
+        a.bra_b("uv_tn_chk")
+        a.label("uv_tn_21")
+        a.cmp_uimm8(21, 11)
+        a.bgt_b("uv_tn_chk")
+        a.mov_uimm8(16, 2)
+        a.label("uv_tn_chk")
+        a.movu_b_disp_ind(19, 7, 1)
+        a.cmp_reg(2, 1)
+        a.bne_w("usb_val_err5")
+
+        # cur_idx++
+        a.mov_l_disp_ind(0x00, 0, 1)
+        a.add_imm4(1, 1)
+        a.mov_l_to_disp_ind(1, 0x00, 0)
+        a.bra_w("uv_pat_loop")
+
+        a.label("uv_all_ok")
+        a.mov_imm4(0, 1)
+        a.bra_b("usb_val_ret")
+        a.label("usb_val_err2")
+        a.mov_imm4(2, 1)
+        a.bra_b("usb_val_ret")
+        a.label("usb_val_err3")
+        a.mov_imm4(3, 1)
+        a.bra_b("usb_val_ret")
+        a.label("usb_val_err4")
+        a.mov_imm4(4, 1)
+        a.bra_b("usb_val_ret")
+        a.label("usb_val_err5")
+        a.mov_imm4(5, 1)
+        a.label("usb_val_ret")
+        a.add_simm8_sp(56)
+        a.popm(6, 13)
+        a.rts()
+
+        # -----------------------------------------------------
+        # Main Entry: usb_sew_enter() @ Mode 4 K23 (0xFFE03254)
+        # -----------------------------------------------------
+        usb_sew_enter_addr = a.pc()
+        a.label("usb_sew_enter")
+        a.pushm(6, 13)
+        a.bsr_lbl("usb_sew_gate_idle")
+        a.cmp_uimm8(1, 1)
+        a.beq_b("us_entry_ok")
+        a.bsr_abs(ADDR_BEEP_ERROR)
+        a.bra_w("us_ret_clean")
+
+        a.label("us_entry_ok")
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_BEEP_CLICK)
+        a.mov_imm32(ADDR_SEWPAT_CTRL, 6)          # R6 = 0x0001E840
+        a.mov_l_ind(6, 1)
+        a.cmp_imm32(SEWPAT_MAGIC, 1)
+        a.bne_b("usb_sew_load_from_usb")
+        a.movu_b_disp_ind(5, 6, 1)                # pattern_count
+        a.cmp_uimm8(1, 1)
+        a.blt_b("usb_sew_load_from_usb")
+        a.cmp_uimm8(SEWPAT_MAX_PATTERNS, 1)
+        a.bgt_b("usb_sew_load_from_usb")
+        a.bra_w("usb_sew_ui_loop")
+
+        # -----------------------------------------------------
+        # Fresh USB Load / Reload Flow (Adj. 1 + Adj. 2 + Adj. 3)
+        # -----------------------------------------------------
+        a.label("usb_sew_load_from_usb")
+        # Adj. 1: if custom active, immediately reset pointer #150 & load stock #1
+        a.mov_imm32(ADDR_SEWPAT_CTRL, 6)
+        a.movu_b_disp_ind(6, 6, 1)                # +6 = active_idx
+        a.cmp_uimm8(0xFF, 1)
+        a.beq_b("usl_clear_ctrl")
+        a.mov_uimm8(0xFF, 14)
+        a.mov_b_to_disp_ind(14, 6, 6)
+        a.mov_imm32(ADDR_STITCH_PTR_150, 14)
+        a.mov_l_imm32_ind(STOCK_STITCH_150_PTR, 14)
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_SEW_STITCH_LOAD)           # svc_ffe764b1(1)
+        a.mov_imm32(ADDR_SEWPAT_CTRL, 6)
+
+        # Invalidate 32-bit SRAM magic BEFORE touching bank
+        a.label("usl_clear_ctrl")
+        a.mov_imm4(0, 14)
+        a.mov_l_to_disp_ind(14, 0, 6)             # magic = 0
+        a.mov_b_to_disp_ind(14, 5, 6)             # count = 0
+        a.mov_b_to_disp_ind(14, 8, 6)             # slew_b = 0
+        a.mov_b_to_disp_ind(14, 9, 6)             # slew_f = 0
+        a.mov_b_to_disp_ind(14, 10, 6)            # max_bight = 0
+        a.mov_b_to_disp_ind(14, 11, 6)            # last_err = 0
+        a.mov_uimm8(0xFF, 14)
+        a.mov_b_to_disp_ind(14, 6, 6)             # active_idx = 0xFF
+
+        # Show LOADING screen
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_LCD_CLEAR)
+        draw_text("s_usb_load1", 16, 4)
+        draw_text("s_usb_load2", 34, 4)
+        a.bsr_lbl("flush_lcd")
+
+        # Adj. 2: drain pending USB attach/detach events (64 iterations always)
+        a.mov_uimm8(64, 7)
+        a.label("usl_drain_loop")
+        a.bsr_lbl("usb_sew_pump_once")
+        a.sub_imm4(1, 7)
+        a.bne_b("usl_drain_loop")
+
+        # If unmounted & detached, pump up to 1500 ms allowing SET cancel
+        a.mov_imm32(1500, 7)
+        a.label("usl_wait_usb")
+        a.mov_imm32(ADDR_FATFS_MOUNT_PTR, 14)
+        a.mov_l_ind(14, 1)
+        a.cmp_uimm8(0, 1)
+        a.bne_b("usl_usb_ready")
+        a.mov_imm32(ADDR_USB_MSC_DISCONN, 14)
+        a.movu_w_ind(14, 1)
+        a.cmp_uimm8(0, 1)
+        a.beq_b("usl_usb_ready")
+        a.bsr_abs(ADDR_POLL_KEY)
+        a.cmp_uimm8(KEY_SET, 1)
+        a.beq_w("usl_cancel_exit")
+        a.bsr_lbl("usb_sew_pump_once")
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_DELAY_MS)
+        a.sub_imm4(1, 7)
+        a.bne_b("usl_wait_usb")
+
+        # Re-check: if STILL both unmounted & MSC disconnected -> NO USB
+        a.mov_imm32(ADDR_FATFS_MOUNT_PTR, 14)
+        a.mov_l_ind(14, 1)
+        a.cmp_uimm8(0, 1)
+        a.bne_b("usl_usb_ready")
+        a.mov_imm32(ADDR_USB_MSC_DISCONN, 14)
+        a.movu_w_ind(14, 1)
+        a.cmp_uimm8(0, 1)
+        a.beq_b("usl_usb_ready")
+        a.mov_imm4(1, 14)
+        a.mov_b_to_disp_ind(14, 11, 6)
+        a.mov_label32("s_usb_err_no", 8)
+        a.bra_w("usl_show_err")
+
+        a.label("usl_usb_ready")
+        # Force clean FatFs unmount + remount to flush stale FAT caches across stick swaps
+        a.mov_imm4(0, 1)
+        a.mov_imm4(0, 2)
+        a.bsr_abs(ADDR_FATFS_MOUNT)               # f_mount(0, NULL)
+        a.mov_imm4(0, 1)
+        a.mov_imm32(ADDR_FATFS_WORK, 2)
+        a.bsr_abs(ADDR_FATFS_MOUNT)               # f_mount(0, &FatFs[0])
+
+        # f_open(&FIL, u"0:/SEWMOD.BIN", FA_READ=1)
+        a.mov_imm32(ADDR_FATFS_FIL, 1)
+        a.mov_label32("wpath_sewmod", 2)
+        a.mov_imm4(1, 3)
+        a.bsr_abs(ADDR_FATFS_OPEN)
+        a.cmp_uimm8(0, 1)
+        a.beq_b("usl_open_ok")
+        a.mov_imm4(1, 14)
+        a.mov_b_to_disp_ind(14, 11, 6)
+        a.mov_label32("s_usb_err_no", 8)
+        a.bra_w("usl_show_err")
+
+        a.label("usl_open_ok")
+        a.sub_sp(8)                               # 0[SP]=br1 (u16), 4[SP]=br2 (u16)
+        a.mov_imm4(0, 14)
+        a.mov_l_to_disp_ind(14, 0, 0)
+        a.mov_l_to_disp_ind(14, 4, 0)
+        a.mov_imm32(ADDR_FATFS_FIL, 1)
+        a.mov_imm32(SEWPAT_STAGING_BUF, 2)
+        a.mov_imm32(SEWPAT_BANK_MAX_BYTES, 3)
+        a.mov_reg(0, 4)                           # &br1
+        a.bsr_abs(ADDR_FATFS_READ)
+        a.mov_reg(1, 7)                           # R7 = FRESULT1
+        a.movu_w_disp_ind(0, 0, 8)                # R8 = br1
+        a.cmp_uimm8(0, 7)
+        a.bne_b("usl_skip_probe")
+        a.mov_imm32(ADDR_FATFS_FIL, 1)
+        a.mov_imm32(SEWPAT_STAGING_EOF, 2)
+        a.mov_imm4(1, 3)
+        a.mov_reg(0, 4)
+        a.add_imm4(4, 4)                          # &br2
+        a.bsr_abs(ADDR_FATFS_READ)
+        a.mov_reg(1, 9)                           # R9 = FRESULT2
+        a.movu_w_disp_ind(4, 0, 10)               # R10 = br2
+        a.label("usl_skip_probe")
+        a.add_sp(8)
+        a.mov_imm32(ADDR_FATFS_FIL, 1)
+        a.bsr_abs(ADDR_FATFS_CLOSE)
+
+        a.cmp_uimm8(0, 7)
+        a.bne_b("usl_rd_err")
+        a.cmp_uimm8(0, 9)
+        a.bne_b("usl_rd_err")
+        a.cmp_uimm8(0, 10)
+        a.beq_b("usl_size_ok")
+        a.mov_imm4(2, 14)
+        a.mov_b_to_disp_ind(14, 11, 6)
+        a.mov_label32("s_usb_err_big", 8)
+        a.bra_w("usl_show_err")
+        a.label("usl_rd_err")
+        a.mov_imm4(2, 14)
+        a.mov_b_to_disp_ind(14, 11, 6)
+        a.mov_label32("s_usb_err_rd", 8)
+        a.bra_w("usl_show_err")
+
+        a.label("usl_size_ok")
+        a.mov_reg(8, 1)
+        a.bsr_lbl("usb_sew_validate_staging")
+        a.cmp_uimm8(0, 1)
+        a.beq_b("usl_commit_sram")
+        a.mov_b_to_disp_ind(1, 11, 6)             # last_err = R1
+        a.cmp_uimm8(4, 1)
+        a.bne_b("usl_err_not_crc")
+        a.mov_label32("s_usb_err_crc", 8)
+        a.bra_w("usl_show_err")
+        a.label("usl_err_not_crc")
+        a.cmp_uimm8(2, 1)
+        a.bne_b("usl_err_not_sz")
+        a.mov_label32("s_usb_err_sz", 8)
+        a.bra_w("usl_show_err")
+        a.label("usl_err_not_sz")
+        a.mov_label32("s_usb_err_bad", 8)
+        a.bra_w("usl_show_err")
+
+        # Validated! Copy staging[0..total_bytes-1] -> 0x0001E870.. and write magic LAST
+        a.label("usl_commit_sram")
+        a.mov_imm32(SEWPAT_STAGING_BUF, 1)
+        a.mov_imm32(ADDR_SEWPAT_BANK, 2)
+        a.mov_reg(8, 3)
+        a.label("usl_copy_loop")
+        a.movu_b_ind(1, 14)
+        a.mov_b_to_ind(14, 2)
+        a.add_imm4(1, 1)
+        a.add_imm4(1, 2)
+        a.sub_imm4(1, 3)
+        a.bne_b("usl_copy_loop")
+
+        a.mov_imm4(SEWPAT_VERSION, 14)
+        a.mov_b_to_disp_ind(14, 4, 6)             # +4 ver
+        a.mov_imm32(ADDR_SEWPAT_BANK, 14)
+        a.movu_b_disp_ind(5, 14, 15)              # pattern_count
+        a.mov_b_to_disp_ind(15, 5, 6)             # +5 count
+        a.mov_uimm8(0xFF, 14)
+        a.mov_b_to_disp_ind(14, 6, 6)             # +6 active_idx = 0xFF
+        a.mov_imm4(0, 14)
+        a.mov_b_to_disp_ind(14, 7, 6)             # +7 cursor = 0
+        a.mov_b_to_disp_ind(14, 8, 6)             # +8 slew_b = 0
+        a.mov_b_to_disp_ind(14, 9, 6)             # +9 slew_f = 0
+        a.mov_b_to_disp_ind(14, 10, 6)            # +10 max_b = 0
+        a.mov_b_to_disp_ind(14, 11, 6)            # +11 last_err = 0
+        a.mov_l_to_disp_ind(8, 12, 6)             # +12 total_bytes
+        a.mov_imm32(SEWPAT_MAGIC, 14)
+        a.mov_l_to_disp_ind(14, 0, 6)             # magic written LAST!
+        a.bra_b("usb_sew_ui_loop")
+
+        a.label("usl_cancel_exit")
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_BEEP_CLICK)
+        a.bsr_lbl("redraw_sew_settings")
+        a.bra_w("us_ret_clean")
+
+        a.label("usl_show_err")
+        a.bsr_abs(ADDR_BEEP_ERROR)
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_LCD_CLEAR)
+        draw_text("s_usb_err_hdr", 8, 4)
+        a.mov_reg(8, 1)
+        a.mov_imm4(1, 2)
+        a.mov_uimm8(26, 3)
+        a.mov_imm4(4, 4)
+        a.bsr_abs(ADDR_LCD_TEXT)
+        draw_text("s_usb_err_ok", 46, 4)
+        a.bsr_lbl("flush_lcd")
+        a.label("usl_err_wait")
+        a.bsr_abs(ADDR_POLL_KEY)
+        a.cmp_uimm8(KEY_OK, 1)
+        a.beq_b("usl_err_done")
+        a.cmp_uimm8(KEY_SET, 1)
+        a.bne_b("usl_err_wait")
+        a.label("usl_err_done")
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_BEEP_CLICK)
+        a.bsr_lbl("redraw_sew_settings")
+        a.bra_w("us_ret_clean")
+
+        # -----------------------------------------------------
+        # Interactive Pattern Selector UI (R6 = 0x0001E840)
+        # -----------------------------------------------------
+        a.label("usb_sew_ui_loop")
+        a.mov_imm32(ADDR_SEWPAT_CTRL, 6)
+        a.movu_b_disp_ind(5, 6, 7)                # R7 = count
+        a.movu_b_disp_ind(7, 6, 8)                # R8 = cursor
+        a.cmp_reg(7, 8)
+        a.blt_b("usui_cur_ok")
+        a.mov_imm4(0, 8)
+        a.mov_b_to_disp_ind(8, 7, 6)
+        a.label("usui_cur_ok")
+        # R9 = dir = ADDR_SEWPAT_BANK + 16 + cursor * 24
+        a.mov_reg(8, 1)
+        a.mov_uimm8(24, 14)
+        a.mul_reg(14, 1)
+        a.mov_imm32(ADDR_SEWPAT_BANK + 16, 9)
+        a.add_reg(1, 9)
+
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_LCD_CLEAR)
+        a.add_simm8_sp(-32)
+
+        # y=2: "USB PATTERNS X/Y"
+        a.mov_reg(0, 14)
+        emit_lit_str("USB PATTERNS ")
+        a.mov_reg(8, 1)
+        a.add_imm4(1, 1)
+        a.bsr_lbl("us_emit_dec")
+        emit_lit_str("/")
+        a.mov_reg(7, 1)
+        a.bsr_lbl("us_emit_dec")
+        emit_buf_draw(2, 4)
+
+        # y=15: pattern name (R9[0..11])
+        a.mov_reg(9, 1)
+        a.mov_imm4(1, 2)
+        a.mov_uimm8(15, 3)
+        a.mov_imm4(4, 4)
+        a.bsr_abs(ADDR_LCD_TEXT)
+
+        # y=27: "N:nnn W:x.x RPT/SGL"
+        a.mov_reg(0, 14)
+        emit_lit_str("N:")
+        a.movu_w_disp_ind(16, 9, 1)               # stitch_count
+        a.bsr_lbl("us_emit_dec")
+        emit_lit_str(" W:")
+        # Total max bight width at W_max = max_abs * 2 * 0.125 mm = max_abs / 4 mm
+        a.movu_b_disp_ind(18, 9, 1)
+        a.mov_uimm8(25, 2)
+        a.mul_reg(2, 1)                           # max_abs * 25 (in hundredths of mm; e.g. 28->700)
+        a.mov_uimm8(10, 2)
+        a.divu_reg(2, 1)                          # tenths of mm (e.g. 70 for 7.0mm)
+        a.mov_uimm8(10, 3)
+        a.mov_reg(1, 2)
+        a.divu_reg(3, 2)                          # R2 = whole mm
+        a.mov_reg(2, 4)
+        a.mul_reg(3, 4)
+        a.sub_reg(4, 1)                           # R1 = fractional tenth (0..9)
+        a.mov_reg(1, 5)                           # save frac
+        a.mov_reg(2, 1)
+        a.bsr_lbl("us_emit_dec")
+        emit_lit_str(".")
+        a.mov_reg(5, 1)
+        a.bsr_lbl("us_emit_dec")
+        a.movu_b_disp_ind(22, 9, 1)
+        a.and_simm8(1, 1)
+        a.cmp_uimm8(0, 1)
+        a.bne_b("usui_lbl_sgl")
+        emit_lit_str(" RPT")
+        a.bra_b("usui_draw_l27")
+        a.label("usui_lbl_sgl")
+        emit_lit_str(" SGL")
+        a.label("usui_draw_l27")
+        emit_buf_draw(27, 4)
+
+        a.add_simm8_sp(32)
+        draw_text("s_usb_ui1", 40, 4)
+        draw_text("s_usb_ui2", 52, 4)
+        a.bsr_lbl("flush_lcd")
+
+        # Poll key
+        a.label("usui_wait")
+        a.bsr_abs(ADDR_POLL_KEY)
+        a.cmp_uimm8(0, 1)
+        a.beq_b("usui_wait")
+        a.cmp_uimm8(KEY_UP, 1)
+        a.beq_b("usui_prev")
+        a.cmp_uimm8(KEY_LEFT, 1)
+        a.beq_b("usui_prev")
+        a.cmp_uimm8(KEY_DOWN, 1)
+        a.beq_b("usui_next")
+        a.cmp_uimm8(KEY_RIGHT, 1)
+        a.beq_b("usui_next")
+        a.cmp_uimm8(KEY_ALT, 1)
+        a.beq_w("usui_reload")
+        a.cmp_uimm8(KEY_SET, 1)
+        a.beq_w("usl_cancel_exit")
+        a.cmp_uimm8(KEY_OK, 1)
+        a.beq_w("usui_activate")
+        a.bra_b("usui_wait")
+
+        a.label("usui_prev")
+        a.cmp_uimm8(0, 8)
+        a.bne_b("usui_prev_dec")
+        a.mov_reg(7, 8)
+        a.label("usui_prev_dec")
+        a.sub_imm4(1, 8)
+        a.mov_b_to_disp_ind(8, 7, 6)
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_BEEP_CLICK)
+        a.bra_w("usb_sew_ui_loop")
+
+        a.label("usui_next")
+        a.add_imm4(1, 8)
+        a.cmp_reg(7, 8)
+        a.blt_b("usui_next_set")
+        a.mov_imm4(0, 8)
+        a.label("usui_next_set")
+        a.mov_b_to_disp_ind(8, 7, 6)
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_BEEP_CLICK)
+        a.bra_w("usb_sew_ui_loop")
+
+        a.label("usui_reload")
+        a.bsr_lbl("usb_sew_gate_idle")
+        a.cmp_uimm8(1, 1)
+        a.beq_b("usui_reload_go")
+        a.bsr_abs(ADDR_BEEP_ERROR)
+        a.bra_b("usui_wait")
+        a.label("usui_reload_go")
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_BEEP_CLICK)
+        a.bra_w("usb_sew_load_from_usb")
+
+        # Activate selected pattern on slot #150 (ID 182)
+        a.label("usui_activate")
+        a.bsr_lbl("usb_sew_gate_idle")
+        a.cmp_uimm8(1, 1)
+        a.beq_b("usui_act_idle_ok")
+        a.bsr_abs(ADDR_BEEP_ERROR)
+        a.bra_w("usui_wait")
+
+        a.label("usui_act_idle_ok")
+        a.movu_b_disp_ind(18, 9, 10)              # R10 = max_abs_bight_steps (0..28)
+        a.mov_imm32(ADDR_SEW_FLAGS_1EDA, 14)
+        a.movu_b_ind(14, 11)                      # R11 = DAT_00001eda
+
+        # Straight-Stitch Plate guard (DAT_00001eda & 4 != 0)
+        a.mov_reg(11, 1)
+        a.and_simm8(4, 1)
+        a.cmp_uimm8(0, 1)
+        a.beq_b("usui_chk_twin")
+        a.cmp_uimm8(0, 10)
+        a.beq_b("usui_chk_twin")
+        a.mov_imm4(6, 14)
+        a.mov_b_to_disp_ind(14, 11, 6)            # last_err = 6
+        a.mov_label32("s_usb_err_sp", 12)
+        a.bra_w("usui_plate_block")
+
+        # Width-aware Twin Needle guard (DAT_00001eda & 2 != 0)
+        a.label("usui_chk_twin")
+        a.mov_reg(11, 1)
+        a.and_simm8(2, 1)
+        a.cmp_uimm8(0, 1)
+        a.beq_w("usui_plate_ok")
+        a.mov_imm32(ADDR_SEW_TWIN_IDX, 14)
+        a.movu_b_ind(14, 1)
+        a.cmp_uimm8(5, 1)
+        a.ble_b("usui_tn_idx_ok")
+        a.mov_imm4(5, 1)
+        a.label("usui_tn_idx_ok")
+        a.mov_imm32(ADDR_SEW_TWIN_TBL, 14)
+        a.add_reg(1, 14)
+        a.movu_b_ind(14, 1)                       # DAT_0001c6c4[idx]
+        a.mov_uimm8(28, 2)
+        a.mul_reg(2, 1)
+        a.mov_uimm8(70, 2)
+        a.divu_reg(2, 1)                          # max_safe = (lim * 28) // 70
+        a.cmp_reg(1, 10)                          # max_abs > max_safe?
+        a.ble_w("usui_plate_ok")
+        a.mov_imm4(6, 14)
+        a.mov_b_to_disp_ind(14, 11, 6)
+        a.mov_label32("s_usb_err_tn", 12)
+
+        a.label("usui_plate_block")
+        a.bsr_abs(ADDR_BEEP_ERROR)
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_LCD_CLEAR)
+        draw_text("s_usb_err_hdr", 8, 4)
+        a.mov_reg(12, 1)
+        a.mov_imm4(1, 2)
+        a.mov_uimm8(26, 3)
+        a.mov_imm4(4, 4)
+        a.bsr_abs(ADDR_LCD_TEXT)
+        draw_text("s_usb_err_ok", 46, 4)
+        a.bsr_lbl("flush_lcd")
+        a.label("usui_pb_wait")
+        a.bsr_abs(ADDR_POLL_KEY)
+        a.cmp_uimm8(0, 1)
+        a.beq_b("usui_pb_wait")
+        a.bra_w("usb_sew_ui_loop")
+
+        a.label("usui_plate_ok")
+        # Commit metadata & write SRAM rec_ptr -> DAT_0001c74c[182] (0x0001CA24)
+        a.mov_b_to_disp_ind(8, 6, 6)              # +6 active_idx = cursor
+        a.movu_b_disp_ind(20, 9, 1)
+        a.mov_b_to_disp_ind(1, 8, 6)              # +8 active_slew_bight
+        a.movu_b_disp_ind(21, 9, 1)
+        a.mov_b_to_disp_ind(1, 9, 6)              # +9 active_slew_feed
+        a.mov_b_to_disp_ind(10, 10, 6)            # +10 active_max_abs_bight
+        a.movu_w_disp_ind(12, 9, 1)               # data_offset
+        a.mov_imm32(ADDR_SEWPAT_BANK, 14)
+        a.add_reg(14, 1)                          # rec_ptr in High SRAM
+        a.mov_imm32(ADDR_STITCH_PTR_150, 14)
+        a.mov_l_to_ind(1, 14)
+
+        a.mov_imm4(1, 1)
+        a.bsr_abs(ADDR_BEEP_CLICK)
+        a.mov_uimm8(SEW_CUSTOM_SLOT_NUM, 1)
+        a.bsr_abs(ADDR_SEW_STITCH_LOAD)           # svc_ffe764b1(150) -> loads SRAM pattern + slew!
+        a.mov_imm32(ADDR_OP_MODE, 14)
+        a.movu_b_ind(14, 1)
+        a.cmp_uimm8(4, 1)
+        a.bne_b("us_ret_clean")
+        a.bsr_abs(ADDR_SEW_EXIT_SET)              # sys_fs_ffe9511a() -> restores Mode 1/2 & draws main screen!
+
+        a.label("us_ret_clean")
+        a.popm(6, 13)
+        a.rts()
+
+        # Helper: us_emit_dec(val=R1) -> writes unsigned 1..3 digit decimal at [R14++], clobbers R1..R4
+        a.label("us_emit_dec")
+        a.mov_uimm8(100, 2)
+        a.mov_reg(1, 3)
+        a.divu_reg(2, 3)                          # R3 = hundreds
+        a.cmp_uimm8(0, 3)
+        a.beq_b("ued_tens")
+        a.mov_reg(3, 4)
+        a.mul_reg(2, 4)
+        a.sub_reg(4, 1)                           # R1 %= 100
+        a.mov_uimm8(ord("0"), 4)
+        a.add_reg(4, 3)
+        a.mov_b_to_ind(3, 14)
+        a.add_imm4(1, 14)
+        a.mov_uimm8(10, 2)
+        a.mov_reg(1, 3)
+        a.divu_reg(2, 3)                          # force tens digit when hundreds emitted
+        a.bra_b("ued_emit_t")
+        a.label("ued_tens")
+        a.mov_uimm8(10, 2)
+        a.mov_reg(1, 3)
+        a.divu_reg(2, 3)
+        a.cmp_uimm8(0, 3)
+        a.beq_b("ued_ones")
+        a.label("ued_emit_t")
+        a.mov_reg(3, 4)
+        a.mul_reg(2, 4)
+        a.sub_reg(4, 1)
+        a.mov_uimm8(ord("0"), 4)
+        a.add_reg(4, 3)
+        a.mov_b_to_ind(3, 14)
+        a.add_imm4(1, 14)
+        a.label("ued_ones")
+        a.mov_uimm8(ord("0"), 4)
+        a.add_reg(4, 1)
+        a.mov_b_to_ind(1, 14)
+        a.add_imm4(1, 14)
+        a.rts()
+
+    # =========================================================
     # Read-only ASCII strings (<= 21 chars each for 128px LCD)
     # =========================================================
     a.cstr("s_title",   "RE-HOME & RESUME")
@@ -2394,6 +3803,24 @@ def build_overlay(
         a.cstr("s_dg_ncrit","NO CRIT FAULT")
         a.cstr("s_dg_nlast","NO POPUP LATCHED")
         a.cstr("s_dg_nav",  "OK=Page   SET=Exit")
+    if enable_usb_sew_patterns:
+        a.cstr("s_usb_load1",   "LOADING SEWMOD.BIN")
+        a.cstr("s_usb_load2",   "Insert USB  SET=Quit")
+        a.cstr("s_usb_err_hdr", "USB PATTERN ERROR")
+        a.cstr("s_usb_err_no",  "NO USB / SEWMOD.BIN")
+        a.cstr("s_usb_err_rd",  "USB READ FAILED")
+        a.cstr("s_usb_err_big", "FILE > 6032 BYTES")
+        a.cstr("s_usb_err_crc", "BAD CRC32 CHECKSUM")
+        a.cstr("s_usb_err_sz",  "SIZE MISMATCH")
+        a.cstr("s_usb_err_bad", "INVALID SEWMOD.BIN")
+        a.cstr("s_usb_err_sp",  "STRAIGHT PLATE! !=0")
+        a.cstr("s_usb_err_tn",  "TWIN NEEDLE LIMIT!")
+        a.cstr("s_usb_err_ok",  "OK/SET = Back")
+        a.cstr("s_usb_ui1",     "U/D=Sel OK=Load #150")
+        a.cstr("s_usb_ui2",     "alt=USB  SET=Exit")
+        a.align(2)
+        a.label("wpath_sewmod")
+        a.emit("0:/SEWMOD.BIN\x00".encode("utf-16-le"))
 
     raw = a.finalize()
     gate_addrs = {stock_handler: a.labels[lbl] for stock_handler, lbl in unique_targets.items()}
@@ -2408,6 +3835,9 @@ def build_overlay(
         "diag_sew": diag_sew_addr,
         "diag_fault_hook": diag_fault_addr,
         "fast_reverse_hook": fast_rev_addr,
+        "usb_sew_enter": usb_sew_enter_addr,
+        "usb_sew_load_hook": usb_sew_load_hook_addr,
+        "usb_sew_slew_hook": usb_sew_slew_hook_addr,
     }
     return raw, gate_addrs, planb_addrs, extra_addrs
 
@@ -2539,6 +3969,7 @@ def build_firmware(args) -> int:
         enable_diag_overlay=diag_overlay,
         enable_diag_fault_hook=diag_fault_hook,
         enable_fast_reverse=(args.reverse_debounce == "fast_reverse"),
+        enable_usb_sew_patterns=args.usb_sew_patterns,
     )
     ov_off = ADDR_OVERLAY_BASE - FLASH_BASE
     if any(b != 0xFF for b in data[ov_off : ov_off + len(overlay)]):
@@ -2571,6 +4002,13 @@ def build_firmware(args) -> int:
         assert_eq("Sewing Settings K17 i handler", hex(orig_si), hex(ADDR_BEEP_ERROR))
         struct.pack_into("<I", data, sew_i_slot - FLASH_BASE, extra_addrs["diag_sew"])
         extra_key_hooks += 2
+
+    if args.usb_sew_patterns:
+        sew_mem_slot = ADDR_KEYTBL_SEW_SET + IDX_MEM_KEY * 4
+        (orig_sm,) = struct.unpack_from("<I", data, sew_mem_slot - FLASH_BASE)
+        assert_eq("Sewing Settings K23 Mem-> handler", hex(orig_sm), hex(ADDR_BEEP_ERROR))
+        struct.pack_into("<I", data, sew_mem_slot - FLASH_BASE, extra_addrs["usb_sew_enter"])
+        extra_key_hooks += 1
 
     for tbl_addr, _, stock_handler, desc in UNHOMED_KEY_HOOKS:
         (orig_fn,) = struct.unpack_from("<I", data, tbl_addr - FLASH_BASE)
@@ -2641,6 +4079,25 @@ def build_firmware(args) -> int:
         )
 
     stock_code_bytes = planb_bytes + diag_hook_bytes + rev_hook_bytes
+    usb_sew_hook_bytes = 0
+    if args.usb_sew_patterns:
+        l_off = ADDR_SEW_STITCH_LOAD - FLASH_BASE
+        s_off = ADDR_SEW_SLEW_CALC - FLASH_BASE
+        assert_eq("USB Sew load hook 0xFFE764B1", bytes(data[l_off : l_off + 4]), STOCK_SEW_LOAD_BYTES)
+        assert_eq("USB Sew slew hook 0xFFE7C71C", bytes(data[s_off : s_off + 4]), STOCK_SEW_SLEW_BYTES)
+        hl = RxAsm(ADDR_SEW_STITCH_LOAD)
+        hl.bra_abs(extra_addrs["usb_sew_load_hook"])
+        hl_b = hl.finalize()
+        assert len(hl_b) == 4
+        data[l_off : l_off + 4] = hl_b
+
+        hs = RxAsm(ADDR_SEW_SLEW_CALC)
+        hs.bra_abs(extra_addrs["usb_sew_slew_hook"])
+        hs_b = hs.finalize()
+        assert len(hs_b) == 4
+        data[s_off : s_off + 4] = hs_b
+        usb_sew_hook_bytes = 8
+    stock_code_bytes += usb_sew_hook_bytes
 
     # --- 3. Safety Check & Repack ---
     diffs = [i for i in range(len(data)) if data[i] != tmpl["data"][i]]
@@ -2719,7 +4176,14 @@ def build_firmware(args) -> int:
         f"  Reverse deb.  : {args.reverse_debounce} "
         f"({'6B isolated K41 hook @ 0x' + format(extra_addrs['fast_reverse_hook'], '08X') if args.reverse_debounce == 'fast_reverse' else ('1B global 0xFFE8864D=3' if args.reverse_debounce == 'global3' else '0B stock 7 scans')})"
     )
-    print(f"  Key hooks     : {total_hooks} total (K18 Re-Home, {len(UNHOMED_KEY_HOOKS)} gates, {len(K19_SET_HOOKS)} K19, {extra_key_hooks} Cand5/7)")
+    if args.usb_sew_patterns:
+        print(
+            f"  USB Sew Pats  : ENABLED (Sew K23 @ 0x{extra_addrs['usb_sew_enter']:08X}; "
+            f"load=0x{extra_addrs['usb_sew_load_hook']:08X}, slew=0x{extra_addrs['usb_sew_slew_hook']:08X}, 8B ROM hooks)"
+        )
+    else:
+        print("  USB Sew Pats  : DISABLED (--no-usb-sew-patterns)")
+    print(f"  Key hooks     : {total_hooks} total (K18 Re-Home, {len(UNHOMED_KEY_HOOKS)} gates, {len(K19_SET_HOOKS)} K19, {extra_key_hooks} Cand5/7/USB)")
     print(f"  Stock code    : {stock_code_bytes} stock instruction bytes overwritten")
     print(f"  Total diffs   : {len(diffs)} bytes")
     return 0
@@ -2809,6 +4273,12 @@ def parse_args(argv=None):
         choices=["stock", "fast_reverse", "global3"],
         default="stock",
         help="Reverse button latency mode: stock (default, 0B hooks, 7 scans), fast_reverse (6B isolated K41 hook, 3 scans), or global3 (opt-in 0xFFE8864D=3)",
+    )
+    p.add_argument(
+        "--usb-sew-patterns",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable USB-to-RAM Custom Sewing Patterns loader (Sew Settings K23 Mem->, default enabled)",
     )
     p.add_argument(
         "--compare",
