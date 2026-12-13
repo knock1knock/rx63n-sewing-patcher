@@ -1,0 +1,22 @@
+# Firmware is copyrighted by its manufacturer - NEVER commit it or anything derived from it
+*.lof
+*.LOF
+*.bin
+*.hex
+*.srec
+*.s19
+firmware/*
+!firmware/.gitkeep
+build/
+decompiled/
+ghidra/
+*.gpr
+*.rep
+*.class
+
+# misc
+.DS_Store
+__pycache__/
+*.png
+!docs/images/*.png
+*.log
